@@ -104,13 +104,28 @@ function confettiHTML(n = 64) {
 function lastCardKey(g) {
   return g.lastCard ? `${g.round}|${g.lastCard.pid}|${JSON.stringify(g.lastCard.card)}|${g.deckCount}` : '';
 }
-function numCard(v, cls = '') { return `<span class="card num ${cls}" data-v="${v}" style="--h:${hueFor(v)}"><span class="cv">${v}</span></span>`; }
-function modCard(m, cls = '') { return `<span class="card mod ${cls}">${m === 'x2' ? '×2' : esc(m)}</span>`; }
+function iconSVG(kind) {
+  if (kind === 'freeze') return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.5v19M3.4 7.2l17.2 9.6M20.6 7.2L3.4 16.8"/><path d="M12 5.4L9.9 3.6M12 5.4l2.1-1.8M12 18.6l-2.1 1.8M12 18.6l2.1 1.8M5.2 8.6L2.8 7.9M5.2 8.6l.1-2.4M18.8 15.4l2.4.7M18.8 15.4l-.1 2.4M18.8 8.6l2.4-.7M18.8 8.6l-.1-2.4M5.2 15.4l-2.4.7M5.2 15.4l.1 2.4"/></svg>`;
+  if (kind === 'flip3') return `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13.2 1.8L4.2 13.6h5.9L8.9 22l9.4-12.6h-6.2z"/></svg>`;
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.4l7 2.8v6c0 4.6-2.8 8.2-7 10.4-4.2-2.2-7-5.8-7-10.4v-6z"/><path d="M8.9 12l2.2 2.2 4-4.4"/></svg>`;
+}
+function numCard(v, cls = '') {
+  return `<span class="card num ${cls}" data-v="${v}" style="--h:${hueFor(v)}" role="img" aria-label="${v}">
+    <i class="idx tl">${v}</i><span class="cv">${v}</span><i class="idx br">${v}</i></span>`;
+}
+function modCard(m, cls = '') {
+  const txt = m === 'x2' ? '×2' : esc(m);
+  const label = m === 'x2' ? 'DOUBLE' : 'BONUS';
+  return `<span class="card mod ${cls}" role="img" aria-label="${esc(m)}">
+    <i class="idx tl">${txt}</i><span class="cv">${txt}</span><i class="idx br">${txt}</i><em class="clabel">${label}</em></span>`;
+}
 function cardHTML(c, cls = '') {
   if (c.kind === 'num') return numCard(c.v, cls);
   if (c.kind === 'mod') return modCard(c.m, cls);
-  const icon = c.a === 'freeze' ? '❄' : c.a === 'flip3' ? '⚡' : '🛡';
-  return `<span class="card act ${c.a} ${cls}">${icon}</span>`;
+  const label = c.a === 'freeze' ? 'FREEZE' : c.a === 'flip3' ? 'FLIP 3' : '2ND CHANCE';
+  const aria = c.a === 'freeze' ? 'Freeze' : c.a === 'flip3' ? 'Flip Three' : 'Second Chance';
+  return `<span class="card act ${c.a} ${cls}" role="img" aria-label="${aria}">
+    <span class="act-ic">${iconSVG(c.a)}</span><em class="clabel">${label}</em></span>`;
 }
 function statusBadge(p) {
   if (p.status === 'stayed') return '<span class="st banked">banked ✓</span>';
@@ -288,7 +303,7 @@ function waitingHTML(R) {
 function gameTopHTML(R, g, pop) {
   const names = Object.fromEntries(R.players.map(p => [p.id, p.name]));
   return `
-  <div class="game-top">
+  <div class="game-top felt-head">
     <span class="round-chip${pop ? ' round-pop' : ''}">Round ${g.round}</span>
     <span class="goal-chip">First to <b>${R.targetScore}</b> points wins</span>
     <span class="goal-chip">Dealer: <b>${esc(names[g.dealerPid] || '—')}</b></span>
@@ -325,6 +340,7 @@ function playerColHTML(R, p, g, prev) {
     .filter(Boolean).join(' ');
   return `
   <div class="${classes}">
+    ${g.dealerPid === p.id ? '<span class="dealer-chip" title="Dealer button">D</span>' : ''}
     <div class="p-head">
       <span class="p-dot"></span>
       <span class="p-name">${esc(p.name)}</span>
@@ -340,7 +356,7 @@ function playerColHTML(R, p, g, prev) {
   </div>`;
 }
 
-function consoleHTML(R, g, prev) {
+function consoleMainHTML(R, g, prev) {
   const me = R.players.find(p => p.id === R.you);
   const nameOf = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
   const lcFresh = !prev || prev.lc !== lastCardKey(g);
@@ -376,23 +392,28 @@ function consoleHTML(R, g, prev) {
   } else {
     action = '<div class="prompt">Dealing…</div>';
   }
+  return `
+  <div class="console-main${myTurn ? ' is-my-turn' : ''}">
+    <div class="deck-wrap">
+      <div class="deck-pile ${g.deckCount ? '' : 'empty'}" title="deck"><i class="cb"></i><i class="cb"></i><i class="cb top"></i></div>
+      <div class="deck-meta"><b>${g.deckCount}</b>cards in deck</div>
+    </div>
+    ${last}
+    <div class="console-action">${action}</div>
+  </div>`;
+}
+
+function feedHTML(R) {
   const log = (R.log || []).slice(-7);
   const lastLogId = R.log && R.log.length ? R.log[R.log.length - 1].id : null;
   const feedIsNew = S.feedKey !== lastLogId;
   S.feedKey = lastLogId;
-  const feed = log.map((l, i) => `<li class="${feedIsNew && i === log.length - 1 ? 'fnew' : ''}">${esc(l.text)}</li>`).join('');
+  const items = log.map((l, i) => `<li class="${feedIsNew && i === log.length - 1 ? 'fnew' : ''}">${esc(l.text)}</li>`).join('');
   return `
-  <div class="console">
-    <div class="console-main${myTurn ? ' is-my-turn' : ''}">
-      <div class="deck-wrap">
-        <div class="deck-pile ${g.deckCount ? '' : 'empty'}" title="deck"><i></i><i></i><i>${g.deckCount ? '✦' : '∅'}</i></div>
-        <div class="deck-meta"><b>${g.deckCount}</b>cards in deck</div>
-      </div>
-      ${last}
-      <div class="console-action">${action}</div>
-    </div>
-    <aside class="feed"><h4>Table talk</h4><ul>${feed}</ul></aside>
-  </div>`;
+  <aside class="feed" aria-label="Table talk">
+    <div class="feed-head"><span>Table talk</span><em>dealer’s log</em></div>
+    <ul>${items}</ul>
+  </aside>`;
 }
 
 function renderRoom() {
@@ -409,9 +430,13 @@ function renderRoom() {
     for (const p of R.players) curPlayers[p.id] = { status: p.status, score: p.score, nc: (p.cards || []).length, nm: (p.mods || []).length, flip7: !!p.flip7 };
     const cur = { round: g.round, lc: lastCardKey(g), players: curPlayers };
     const roundPop = !prev || prev.round !== g.round;
-    body = gameTopHTML(R, g, roundPop)
-      + `<div class="board">${R.players.map(p => playerColHTML(R, p, g, prev)).join('')}</div>`
-      + consoleHTML(R, g, prev);
+    body = `<div class="felt"><div class="felt-inner">
+        <div class="felt-watermark" aria-hidden="true"><span>✺</span><b>FLIP 7</b></div>
+        ${gameTopHTML(R, g, roundPop)}
+        <div class="board">${R.players.map(p => playerColHTML(R, p, g, prev)).join('')}</div>
+        ${consoleMainHTML(R, g, prev)}
+      </div></div>
+      ${feedHTML(R)}`;
     S.gsnap = cur;
   }
   v.innerHTML = topHTML(R) + body;
