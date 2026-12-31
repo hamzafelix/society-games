@@ -180,12 +180,16 @@ const SFX = (() => {
   return { play, unlock, toggle, isMuted: () => muted };
 })();
 function updateMuteBtn() {
-  const b = document.getElementById('sound-btn'); if (!b) return;
+  const btns = document.querySelectorAll('.sound-btn');
+  if (!btns.length) return;
   const muted = SFX.isMuted();
-  b.classList.toggle('muted', muted);
-  b.innerHTML = `<span class="snd-ic" aria-hidden="true">${muted
+  const icon = muted
     ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor" stroke="none"/><path d="M17 9l5 6M22 9l-5 6"/></svg>'
-    : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor" stroke="none"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>'}</span><span class="snd-txt">${muted ? 'Muted' : 'Sound'}</span>`;
+    : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor" stroke="none"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
+  btns.forEach((b) => {
+    b.classList.toggle('muted', muted);
+    b.innerHTML = `<span class="snd-ic" aria-hidden="true">${icon}</span><span class="snd-txt">${muted ? 'Muted' : 'Sound'}</span>`;
+  });
 }
 
 /* --------------------------------- helpers --------------------------------- */
@@ -241,6 +245,7 @@ function statusBadge(p) {
 
 /* --------------------------------- views ----------------------------------- */
 function showLobby() {
+  document.body.classList.remove('in-game');
   S.view = 'lobby'; S.room = null; S.roomId = null;
   S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; S.fxSeq = null; S.wasMyTurn = false;
   $('#view-room').hidden = true; $('#view-room').style.display = 'none';
@@ -419,7 +424,7 @@ function playerColHTML(R, p, g, prev) {
   const isTurn = g.turnPid === p.id && (g.phase === 'turn');
   const pv = prev && prev.players ? prev.players[p.id] : null;
   const sameRound = !!(pv && prev.round === g.round);
-  const freshBase = sameRound ? { nc: pv.nc || 0, nm: pv.nm || 0 } : (pv && prev.round === g.round - 1 ? { nc: 0, nm: 0 } : null);
+  const freshBase = sameRound ? { nc: pv.nc || 0, nm: pv.nm || 0 } : (pv && prev.round !== g.round - 1 ? null : { nc: 0, nm: 0 });
   const nums = p.cards || [], mods = p.mods || [];
   let freshN = 0, freshM = 0;
   if (freshBase) {
@@ -524,65 +529,321 @@ function feedHTML(R) {
   </aside>`;
 }
 
+/* ============================ full-screen table view ======================= */
+function seatDiff(R, p, g, prev) {
+  const isTurn = g.turnPid === p.id && g.phase === 'turn';
+  const pv = prev && prev.players ? prev.players[p.id] : null;
+  const sameRound = !!(pv && prev.round === g.round);
+  const freshBase = sameRound ? { nc: pv.nc || 0, nm: pv.nm || 0 } : (pv && prev.round !== g.round - 1 ? null : { nc: 0, nm: 0 });
+  const nums = p.cards || [], mods = p.mods || [];
+  let freshN = 0, freshM = 0;
+  if (freshBase) {
+    freshN = Math.min(nums.length, Math.max(0, nums.length - freshBase.nc));
+    freshM = Math.min(mods.length, Math.max(0, mods.length - freshBase.nm));
+  }
+  const justBust = !!(sameRound && pv.status && pv.status !== 'busted' && p.status === 'busted');
+  const justStay = !!(sameRound && pv.status && pv.status !== 'stayed' && p.status === 'stayed');
+  const justChill = !!(sameRound && pv.status && pv.status !== 'frozen' && p.status === 'frozen');
+  const justFlip7 = !!(sameRound && p.flip7 && !pv.flip7);
+  const bump = !!(pv && pv.score !== p.score);
+  let pot = 0;
+  if (p.status !== 'busted') {
+    const sumN = nums.reduce((a, b) => a + b, 0);
+    const x2 = mods.includes('x2') ? 2 : 1;
+    let flat = 0; for (const m of mods) if (m !== 'x2') flat += parseInt(String(m).replace('+', ''), 10) || 0;
+    pot = sumN * x2 + flat;
+  }
+  return { isTurn, freshN, freshM, justBust, justStay, justChill, justFlip7, bump, pot, nums, mods };
+}
+function fanItemsHTML(d) {
+  const cards = [];
+  d.nums.forEach((v, i) => cards.push(numCard(v, i >= d.nums.length - d.freshN ? 'fresh' : '')));
+  d.mods.forEach((m, i) => cards.push(modCard(m, i >= d.mods.length - d.freshM ? 'fresh' : '')));
+  const n = cards.length, mid = (n - 1) / 2;
+  return cards.map((html, i) => {
+    const off = i - mid;
+    const rot = Math.round(Math.max(-16, Math.min(16, off * 5)) * 10) / 10;
+    const lift = Math.round(Math.abs(off) * (n > 4 ? 2 : 3));
+    return `<span class="fan-item" style="--rot:${rot}deg;--lift:${lift}px;z-index:${i + 1}">${html}</span>`;
+  }).join('');
+}
+function seatHTML(R, p, g, prev, isMe) {
+  const d = seatDiff(R, p, g, prev);
+  const cls = ['seatx', isMe ? 'me' : 'opp', d.isTurn ? 'is-turn' : '', p.id === R.you ? 'is-you' : '', p.status || '', p.connected ? '' : 'off',
+    d.justBust ? 'just-busted' : '', d.justStay ? 'just-stayed' : '', d.justChill ? 'just-chill' : '', d.justFlip7 ? 'just-flip7' : '']
+    .filter(Boolean).join(' ');
+  const tags = (p.isBot ? '<span class="p-tag bot">bot</span>' : '') + (p.isHost ? '<span class="p-tag host">host</span>' : '') + (isMe ? '<span class="p-tag you">you</span>' : '');
+  const score = `<div class="s-scoreline"><b class="sc ${d.bump ? 'bump' : ''}">${p.score}</b><small>pts</small>${p.roundScore != null ? `<span class="p-delta">+${p.roundScore}</span>` : (d.pot > 0 ? `<span class="p-pot" title="Points you'd bank if you stay now">+${d.pot}</span>` : '')}</div>`;
+  const chips = `<div class="s-status">${p.flip7 ? '<span class="st flip7">Flip 7 · +15</span>' : ''}${p.second > 0 ? `<span class="st shield">🛡 second chance${p.second > 1 ? ' ×' + p.second : ''}</span>` : ''}${statusBadge(p)}</div>`;
+  const av = `<span class="s-av${p.isBot ? ' botav' : ''}"${p.isBot ? '' : ` style="--ah:${hueForName(p.name)}"`}>${p.isBot ? '🤖' : esc((p.name || '?').slice(0, 1).toUpperCase())}</span>`;
+  const dealer = g.dealerPid === p.id ? '<span class="dealer-chip" title="Dealer button">D</span>' : '';
+  if (isMe) {
+    return `<div class="${cls}" data-seat="${esc(p.id)}">
+      <div class="me-top">
+        <div class="s-head">${av}<span class="s-name">${esc(p.name)}</span><span class="p-tags">${tags}</span>${dealer}</div>
+        ${score}
+      </div>
+      <div class="fan me-fan">${fanItemsHTML(d)}</div>
+      ${chips}
+    </div>`;
+  }
+  return `<div class="${cls}" data-seat="${esc(p.id)}">
+    <div class="s-head">${av}<span class="s-name">${esc(p.name)}</span><span class="p-tags">${tags}</span>${dealer}</div>
+    ${score}
+    <div class="fan">${fanItemsHTML(d)}</div>
+    ${chips}
+  </div>`;
+}
+function hintHTML(R, g) {
+  const me = R.players.find(p => p.id === R.you);
+  const nameOf = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
+  const a = g.awaiting;
+  if (g.phase === 'roundEnd' || g.phase === 'ended') return `<div class="hint-wait">Round over — scores are in…</div>`;
+  if (a && a.type === 'hitstay') {
+    if (a.pid === R.you) {
+      const canBank = me.cards.length + me.mods.length > 0;
+      const fine = window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+      return `<div class="hint-turn">
+        <span class="h-kicker"><i class="h-dot"></i>Your turn</span>
+        <span class="h-act"><i class="h-ic dbl"></i>${fine ? 'Double-click' : 'Double-tap'} <em>to hit</em></span>
+        <span class="h-act${canBank ? '' : ' dim'}"><i class="h-ic hold"></i>${fine ? 'Click' : 'Press'} &amp; hold <em>to bank</em></span>
+      </div>`;
+    }
+    return `<div class="hint-wait"><span class="dots"><i></i><i></i><i></i></span><span><b>${esc(nameOf(a.pid))}</b> is thinking — hit or stay…</span></div>`;
+  }
+  if (a && a.type === 'choose') {
+    if (a.pid === R.you) return `<div class="hint-wait"><b>Pick a target</b> — choose in the popup</div>`;
+    return `<div class="hint-wait"><span class="dots"><i></i><i></i><i></i></span><span><b>${esc(nameOf(a.pid))}</b> is choosing a target${a.action === 'freeze' ? ' to Freeze ❄️' : ' to Flip Three ⚡'}…</span></div>`;
+  }
+  if (g.pausing) {
+    const line = { bust: '💥 BUST — ouch…', freeze: '❄️ FROZEN!', flip3: '⚡ Flipping three…', second: '🛡️ Second Chance!', flip7: '🎉 FLIP 7!', action: '🎴 Action card!' }[g.fx && g.fx.type] || 'Hold on…';
+    return `<div class="hint-wait"><span class="dots"><i></i><i></i><i></i></span><span><b>${line}</b></span></div>`;
+  }
+  return `<div class="hint-wait">Dealing…</div>`;
+}
+function tableHTML(R, g, prev) {
+  const roundPop = !prev || prev.round !== g.round;
+  const nameOf = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
+  const mi = R.seats.indexOf(R.you);
+  const others = [...R.seats.slice(mi + 1), ...R.seats.slice(0, mi)].map(pid => R.players.find(p => p.id === pid)).filter(Boolean);
+  const me = R.players.find(p => p.id === R.you);
+  const lcFresh = !prev || prev.lc !== lastCardKey(g);
+  const link = location.origin + '/?room=' + R.id;
+  let draw = '';
+  if (g.lastCard) {
+    draw = `<div class="t-draw${lcFresh ? ' ld-fresh' : ''}"><span class="t-draw-cap">${esc(nameOf(g.lastCard.pid))} drew</span>${cardHTML(g.lastCard.card, 'lg')}</div>`;
+  }
+  return `<div class="table-screen" id="table-screen">
+  <div class="tf">
+    <div class="tf-noise" aria-hidden="true"></div>
+    <div class="tf-watermark" aria-hidden="true"><span>✺</span><b>SOCIETY</b></div>
+    <div class="t-topbar">
+      <div class="t-room" title="${esc(R.name)}">
+        <span class="t-rname">${esc(R.name)}</span>
+        <span class="code-chip">${esc(R.id)}</span>
+        <button class="t-mini" data-act="copy-link" data-link="${esc(link)}">copy link</button>
+      </div>
+      <div class="t-info">${gameTopHTML(R, g, roundPop)}</div>
+      <div class="t-ctrls">
+        <button class="t-btn sound-btn" data-act="mute" aria-label="Toggle sound" title="Sound on/off"></button>
+        <button class="t-btn" data-act="rules">Rules</button>
+        <button class="t-btn danger" data-act="leave">Leave</button>
+      </div>
+    </div>
+    <div class="t-opps">${others.map(p => seatHTML(R, p, g, prev, false)).join('')}</div>
+    <div class="t-center">
+      <div class="ts-deck">
+        <div class="deck-pile ${g.deckCount ? '' : 'empty'}" title="deck"><i class="cb"></i><i class="cb"></i><i class="cb top"></i></div>
+        <div class="deck-meta"><b>${g.deckCount}</b>cards</div>
+      </div>
+      ${draw}
+    </div>
+    <div class="t-hints">${hintHTML(R, g)}</div>
+    <div class="t-me-wrap">${me ? seatHTML(R, me, g, prev, true) : ''}</div>
+    <div class="t-feedwrap">${feedHTML(R)}</div>
+  </div>
+</div>`;
+}
+function animateDeals(playedFx) {
+  const fresh = [...document.querySelectorAll('.table-screen .card.fresh')];
+  if (!fresh.length) return;
+  if (!playedFx) SFX.play('draw');
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const deckEl = document.querySelector('.ts-deck .deck-pile');
+  if (reduce || !deckEl) return;
+  const dr = deckEl.getBoundingClientRect();
+  const sx = dr.left + dr.width / 2, sy = dr.top + dr.height / 2;
+  fresh.forEach((el, i) => {
+    const fr = el.getBoundingClientRect();
+    if (!fr.width) return;
+    const dx = sx - (fr.left + fr.width / 2), dy = sy - (fr.top + fr.height / 2);
+    try {
+      el.animate([
+        { transform: `translate(${dx}px, ${dy}px) rotate(-24deg) scale(.6)`, opacity: .2 },
+        { transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 }
+      ], { duration: 460, delay: i * 130, easing: 'cubic-bezier(.2,.85,.3,1)', fill: 'backwards' });
+    } catch (e) {}
+  });
+}
+
 function renderRoom() {
   const R = S.room; if (!R) return;
   const v = $('#view-room');
   const prev = S.gsnap;
-  let body = '';
   if (R.status === 'waiting') {
+    document.body.classList.remove('in-game');
     const known = S.seatIds;
     if (known && R.players.some(p => !known.includes(p.id))) SFX.play('join');
-    body = waitingHTML(R);
+    v.innerHTML = topHTML(R) + waitingHTML(R);
     S.gsnap = null;
-  } else if (R.game) {
+    renderModal();
+    S.wasMyTurn = false;
+    return;
+  }
+  if (R.game) {
     const g = R.game;
+    document.body.classList.add('in-game');
     const curPlayers = {};
     for (const p of R.players) curPlayers[p.id] = { status: p.status, score: p.score, nc: (p.cards || []).length, nm: (p.mods || []).length, flip7: !!p.flip7 };
     const cur = { round: g.round, lc: lastCardKey(g), players: curPlayers };
-    const roundPop = !prev || prev.round !== g.round;
-    body = `<div class="felt"><div class="felt-inner">
-        <div class="felt-watermark" aria-hidden="true"><span>✺</span><b>FLIP 7</b></div>
-        ${gameTopHTML(R, g, roundPop)}
-        <div class="board">${R.players.map(p => playerColHTML(R, p, g, prev)).join('')}</div>
-        ${consoleMainHTML(R, g, prev)}
-      </div></div>
-      ${feedHTML(R)}`;
+    v.innerHTML = tableHTML(R, g, prev);
     S.gsnap = cur;
-  }
-  v.innerHTML = topHTML(R) + body;
-  renderModal();
-  const g = R.game;
-  const fx = g && g.fx;
-  let playedFx = false;
-  if (fx && fx.type) {
-    if (S.fxSeq === null) S.fxSeq = fx.seq;                 // don't replay old FX on load/resume
-    else if (fx.seq !== S.fxSeq) { S.fxSeq = fx.seq; playFx(fx, R); playedFx = true; }
-  }
-  if (g) {
-    if (!playedFx && v.querySelector('.card.fresh')) SFX.play('draw');
+    renderModal();
+    updateMuteBtn();
+    const fx = g.fx;
+    let playedFx = false;
+    if (fx && fx.type) {
+      if (S.fxSeq === null) S.fxSeq = fx.seq;
+      else if (fx.seq !== S.fxSeq) { S.fxSeq = fx.seq; playFx(fx, R); playedFx = true; }
+    }
+    animateDeals(playedFx);
     const myTurn = !!(g.phase === 'turn' && g.awaiting && g.awaiting.type === 'hitstay' && g.awaiting.pid === R.you);
     if (myTurn && !S.wasMyTurn) SFX.play('turn');
     S.wasMyTurn = myTurn;
     if (prev && prev.round !== g.round) SFX.play('round');
-  } else {
-    S.wasMyTurn = false;
+    return;
   }
-  if (R.status === 'waiting') {
-    // waitingHTML already updated S.seatIds; pop sound handled there via S.lastSeatPop
+  v.innerHTML = '';
+  renderModal();
+}
+
+/* ------------------------------ table gestures ----------------------------- */
+function gestureState() {
+  const R = S.room; if (!R || R.status !== 'playing') return null;
+  const g = R.game; if (!g || g.phase !== 'turn' || !g.awaiting || g.awaiting.type !== 'hitstay' || g.awaiting.pid !== R.you) return null;
+  if (S.rulesOpen || document.querySelector('.overlay')) return null;
+  return { R, g, me: R.players.find(p => p.id === R.you) };
+}
+function canBankNow() {
+  const s = gestureState();
+  return !!(s && s.me && (s.me.cards.length + s.me.mods.length) > 0);
+}
+function haptic(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
+function tapRingAt(x, y, big) {
+  const r = document.createElement('div');
+  r.className = 'tap-ring' + (big ? ' hit' : '');
+  r.style.left = x + 'px'; r.style.top = y + 'px';
+  document.body.appendChild(r);
+  setTimeout(() => r.remove(), 700);
+}
+function gestureHit() {
+  if (!gestureState()) return;
+  send({ t: 'hit' }); haptic(12); SFX.play('click');
+}
+function gestureBank() {
+  if (!gestureState()) return;
+  if (!canBankNow()) { toast('Draw a card first to bank'); SFX.play('err'); return; }
+  send({ t: 'stay' }); haptic(24); SFX.play('stay');
+}
+let gHold = null, gLastTap = { t: 0, x: 0, y: 0 };
+function cancelHold() {
+  if (gHold) {
+    if (gHold.timer) clearTimeout(gHold.timer);
+    if (gHold.orb && gHold.orb.parentNode) gHold.orb.remove();
+    gHold = null;
   }
 }
+function startHold(e) {
+  const hold = { x: e.clientX, y: e.clientY, orb: null, fired: false, timer: null };
+  hold.timer = setTimeout(() => {
+    if (gHold !== hold || !gestureState()) { cancelHold(); return; }
+    if (!canBankNow()) { cancelHold(); toast('Draw a card first to bank'); return; }
+    const orb = document.createElement('div');
+    orb.className = 'hold-orb';
+    orb.innerHTML = `<svg viewBox="0 0 86 86" aria-hidden="true"><circle class="track" cx="43" cy="43" r="34"/><circle class="fill" cx="43" cy="43" r="34"/></svg><span>BANK</span>`;
+    orb.style.left = hold.x + 'px'; orb.style.top = hold.y + 'px';
+    document.body.appendChild(orb);
+    hold.orb = orb;
+    hold.timer = setTimeout(() => {
+      if (gHold !== hold || !gestureState()) { cancelHold(); return; }
+      if (!canBankNow()) { cancelHold(); toast('Draw a card first to bank'); return; }
+      hold.fired = true;
+      orb.classList.add('done');
+      const label = orb.querySelector('span'); if (label) label.textContent = 'BANKED';
+      gestureBank();
+      setTimeout(() => { if (orb.parentNode) orb.remove(); if (gHold === hold) gHold = null; }, 320);
+    }, 620);
+  }, 150);
+  gHold = hold;
+}
+const NO_GESTURE = 'button, a, input, textarea, select, [data-act], .overlay, .modal, .toast, .t-feedwrap';
+document.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const tgt = e.target instanceof Element ? e.target : null;
+  if (!tgt || tgt.closest(NO_GESTURE)) return;
+  if (!gestureState()) return;
+  cancelHold();
+  if (canBankNow()) startHold(e);
+}, { passive: true });
+document.addEventListener('pointermove', (e) => {
+  if (!gHold) return;
+  if (Math.hypot(e.clientX - gHold.x, e.clientY - gHold.y) > 16) { gHold.moved = true; cancelHold(); }
+}, { passive: true });
+document.addEventListener('pointerup', (e) => {
+  if (gHold) {
+    const fired = gHold.fired;
+    cancelHold();
+    if (fired) return;
+  }
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const tgt = e.target instanceof Element ? e.target : null;
+  if (!tgt || tgt.closest(NO_GESTURE)) return;
+  if (!gestureState()) return;
+  const now = performance.now();
+  const double = (now - gLastTap.t < 380) && Math.hypot(e.clientX - gLastTap.x, e.clientY - gLastTap.y) < 48;
+  if (double) {
+    gLastTap = { t: 0, x: 0, y: 0 };
+    tapRingAt(e.clientX, e.clientY, true);
+    gestureHit();
+  } else {
+    gLastTap = { t: now, x: e.clientX, y: e.clientY };
+    tapRingAt(e.clientX, e.clientY, false);
+  }
+}, { passive: true });
+document.addEventListener('pointercancel', () => { cancelHold(); gLastTap = { t: 0, x: 0, y: 0 }; }, { passive: true });
+document.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (!gestureState()) return;
+  if (e.key === 'h' || e.key === 'd' || e.key === 'ArrowUp') {
+    e.preventDefault(); tapRingAt(innerWidth / 2, innerHeight * 0.55, true); gestureHit();
+  } else if (e.key === 's' || e.key === ' ' || e.key === 'ArrowDown') {
+    e.preventDefault(); gestureBank();
+  }
+});
 
 /* ------------------------------ dramatic FX -------------------------------- */
 const FX_CLEAR = () => { const l = document.getElementById('fx-layer'); if (l) l.innerHTML = ''; };
 function playFx(fx, R) {
   const layer = document.getElementById('fx-layer') || (() => { const l = document.createElement('div'); l.id = 'fx-layer'; document.body.appendChild(l); return l; })();
-  const idx = R.players.findIndex(p => p.id === (fx.target || fx.pid));
-  const el = idx >= 0 ? document.querySelectorAll('.board .pcol')[idx] : null;
+  const targetPid = fx.target || fx.pid;
+  const el = document.querySelector(`.seatx[data-seat="${targetPid}"]`);
   const r = el ? el.getBoundingClientRect() : { left: innerWidth / 2, top: innerHeight * 0.35, width: 0, height: 0, bottom: innerHeight * 0.5, right: innerWidth / 2 };
   const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
   const bx = Math.min(Math.max(cx, 155), Math.max(155, innerWidth - 155));
   const name = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
-  const felt = document.querySelector('.felt');
+  const felt = document.querySelector('.tf') || document.querySelector('.felt');
   const token = (S.fxToken = (S.fxToken || 0) + 1);
   const clearIn = (ms) => setTimeout(() => { if (S.fxToken === token) FX_CLEAR(); }, ms);
   const flashMat = (cls, ms) => { if (el) { el.classList.add(cls); setTimeout(() => el.classList.remove(cls), ms); } };
@@ -672,7 +933,7 @@ function renderModal() {
   } else if (S.view === 'room' && R && R.game) {
     const g = R.game;
     const nameOf = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
-    if (g.awaiting && g.awaiting.type === 'choose' && g.awaiting.pid === R.you && g.phase === 'turn') {
+    if (g.awaiting && g.awaiting.type === 'choose' && g.awaiting.pid === R.you) {
       const a = g.awaiting;
       key = `choose|${g.round}|${a.action}|${a.pid}|${a.eligible.join(',')}`;
       html = `
