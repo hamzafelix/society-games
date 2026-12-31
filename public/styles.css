@@ -208,6 +208,12 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 22px 70px; }
 .seat .tag.host { background: rgba(255, 200, 87, .16); color: var(--gold); }
 .seat .tag.ready { background: rgba(124, 242, 156, .16); color: var(--green); }
 .seat .tag.off { background: rgba(255,255,255,.05); color: #63708a; }
+.seat { position: relative; padding-right: 30px; }
+.seat .tag.bot { background: rgba(147, 133, 255, .18); color: #cfc6ff; }
+.seat .avatar.botav { background: rgba(147, 133, 255, .28); font-size: 1rem; }
+.seat-x { position: absolute; top: 7px; right: 7px; width: 21px; height: 21px; border-radius: 50%; border: 0; background: rgba(255,255,255,.06); color: var(--muted); font-size: .66rem; line-height: 1; display: grid; place-items: center; }
+.seat-x:hover { background: rgba(255, 107, 107, .25); color: #ffb3b3; }
+.p-tag.bot { background: rgba(147, 133, 255, .2); color: #cfc6ff; }
 .seat.you { border-color: rgba(90, 209, 255, .35); }
 .ready-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .room-fine { color: #5f6c86; font-size: .76rem; }

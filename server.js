@@ -11,6 +11,7 @@ const MAX_PLAYERS = 8;
 const TARGET_SCORE = 200;
 const ROUND_DELAY_MS = parseInt(process.env.ROUND_DELAY_MS || '8000', 10);
 const AUTO_START_MS = 4000;
+const BOT_DELAY_MS = parseInt(process.env.BOT_DELAY_MS || '850', 10);
 const DISCONNECT_GRACE_MS = 20000; // time to refresh/reconnect before an away player is auto-played
 
 /* ---------------------------------- static ---------------------------------- */
@@ -41,10 +42,15 @@ function makeRoomCode() {
   return s;
 }
 function uid(n = 10) { return crypto.randomBytes(n).toString('hex'); }
-function cleanName(s, fallback = 'Player') {
+function cleanName(s, fallback = '') {
   if (typeof s !== 'string') return fallback;
   const v = s.replace(/[<>"'`\\]/g, '').trim().slice(0, 16);
   return v || fallback;
+}
+const GUEST_ADJ = ['Lucky', 'Swift', 'Sneaky', 'Mellow', 'Fuzzy', 'Cosmic', 'Turbo', 'Quiet', 'Brave', 'Ninja', 'Salty', 'Peppy', 'Zesty', 'Royal', 'Wild', 'Sunny', 'Calm', 'Spicy'];
+const GUEST_NOUN = ['Otter', 'Fox', 'Panda', 'Tiger', 'Moose', 'Koala', 'Gecko', 'Owl', 'Wolf', 'Bear', 'Falcon', 'Raccoon', 'Comet', 'Bagel', 'Noodle', 'Cactus', 'Penguin', 'Dolphin'];
+function randomGuestName() {
+  return GUEST_ADJ[crypto.randomInt(GUEST_ADJ.length)] + ' ' + GUEST_NOUN[crypto.randomInt(GUEST_NOUN.length)];
 }
 function cleanRoomName(s) {
   if (typeof s !== 'string') return '';
@@ -81,6 +87,9 @@ function log(room, text, card) {
 function delRoom(room) {
   room.deleted = true;
   clearTimeout(room.timers && room.timers.autoStart);
+  clearTimeout(room.timers && room.timers.grace);
+  clearTimeout(room.timers && room.timers.waitSweep);
+  clearTimeout(room.botTimer);
   if (room.game && room.game.timer) clearTimeout(room.game.timer);
   for (const pid of room.seats) {
     const p = room.players[pid];
@@ -119,7 +128,7 @@ function stateFor(room, you) {
       players: room.seats.map(pid => {
         const p = room.players[pid]; const ps = g ? g.pstate[pid] : null;
         return {
-          id: pid, name: p.name, connected: p.connected, ready: !!p.ready, isHost: pid === room.hostId,
+          id: pid, name: p.name, connected: p.connected, ready: !!p.ready, isBot: !!p.isBot, isHost: pid === room.hostId,
           score: p.score || 0, cards: ps ? ps.cards.slice() : [], mods: ps ? ps.mods.slice() : [],
           second: ps ? ps.second : 0, status: ps ? ps.status : 'active', flip7: ps ? !!ps.flip7 : false,
           roundScore: ps ? ps.roundScore : null,
@@ -167,6 +176,8 @@ function buildDeck() {
 function newGame(room) {
   if (room.game && room.game.timer) clearTimeout(room.game.timer);
   clearTimeout(room.timers.autoStart);
+  clearTimeout(room.botTimer);
+  room.botKey = '';
   room.autoStartAt = null;
   for (const pid of room.seats) room.players[pid].score = 0;
   room.status = 'playing';
@@ -189,6 +200,7 @@ function startNextRound(room) {
   const g = room.game; const n = room.seats.length;
   g.round += 1;
   if (g.round > 1) g.dealerIdx = (g.dealerIdx + 1) % n;
+  room.botKey = '';
   g.phase = 'deal';
   resetPstate(room);
   g.deck = shuffle(buildDeck()); g.discard = []; g.stack = []; g.awaiting = null;
@@ -369,7 +381,7 @@ function endRound(room, flip7Pid) {
   }, ROUND_DELAY_MS);
 }
 
-function sync(room) { settle(room); broadcastRoom(room); broadcastLobby(); }
+function sync(room) { settle(room); scheduleBot(room); broadcastRoom(room); broadcastLobby(); }
 
 function settle(room) {
   let guard = 0;
@@ -418,14 +430,14 @@ function onMessage(conn, m) {
 
   if (m.t === 'create') {
     if (room) return;
-    const name = cleanName(m.name);
+    const name = cleanName(m.name) || randomGuestName();
     const r = makeRoom(cleanRoomName(m.roomName) || `${name}'s room`, false);
     joinRoom(r, conn, name);
     return;
   }
   if (m.t === 'quick') {
     if (room) return;
-    const name = cleanName(m.name);
+    const name = cleanName(m.name) || randomGuestName();
     let r = [...rooms.values()]
       .filter(x => x.quick && x.status === 'waiting' && x.seats.length < MAX_PLAYERS)
       .sort((a, b) => a.createdAt - b.createdAt)[0];
@@ -449,7 +461,7 @@ function onMessage(conn, m) {
     }
     if (r.status !== 'waiting') { err(conn, r.status === 'playing' ? 'That game is already in progress.' : 'That game has ended.'); return; }
     if (r.seats.length >= MAX_PLAYERS) { err(conn, 'Room is full (8 players).'); return; }
-    joinRoom(r, conn, cleanName(m.name));
+    joinRoom(r, conn, cleanName(m.name) || randomGuestName());
     return;
   }
   if (!room) return;
@@ -476,37 +488,104 @@ function onMessage(conn, m) {
     const target = room.players[m.pid];
     if (!target || m.pid === conn.pid) return;
     if (room.status !== 'waiting') return;
-    leaveRoom(room, target.conn, true);
+    if (target.isBot) { removeSeat(room, m.pid); return; }
+    if (target.conn) { sendConn(target.conn, { t: 'kicked' }); leaveRoom(room, target.conn, true); }
+    return;
+  }
+  if (m.t === 'add_bot') {
+    if (conn.pid !== room.hostId) { err(conn, 'Only the host can add bots.'); return; }
+    if (room.status !== 'waiting') { err(conn, 'Bots can only be added before the game starts.'); return; }
+    addBot(room);
     return;
   }
   // ----- in-game actions -----
   const g = room.game;
   if (!g || !conn.pid || !g.pstate[conn.pid]) return;
   if (m.t === 'hit' || m.t === 'stay') {
-    if (g.phase !== 'turn' || !g.awaiting || g.awaiting.type !== 'hitstay' || g.awaiting.pid !== conn.pid) return;
-    const ps = g.pstate[conn.pid];
-    if (m.t === 'stay') {
-      if (ps.cards.length + ps.mods.length === 0) { err(conn, 'You need at least one card to stay.'); return; }
-      g.awaiting = null; g.pendingAdvance = true; ps.status = 'stayed';
-      log(room, `${room.players[conn.pid].name} STAYS and banks the points`);
-      drain(room);
-    } else {
-      g.awaiting = null; g.pendingAdvance = true;
-      log(room, `${room.players[conn.pid].name} hits…`);
-      drawFor(room, conn.pid, 'hit');
-      drain(room);
+    if (m.t === 'stay' && g.pstate[conn.pid].cards.length + g.pstate[conn.pid].mods.length === 0) {
+      err(conn, 'You need at least one card to stay.'); return;
     }
+    if (!gameAct(room, conn.pid, m.t)) return;
     sync(room); return;
   }
   if (m.t === 'choose') {
-    if (!g.awaiting || g.awaiting.type !== 'choose' || g.awaiting.pid !== conn.pid) return;
-    const a = g.awaiting;
-    if (!a.eligible.includes(m.target)) { err(conn, 'Pick an active player.'); return; }
-    g.awaiting = null;
-    resolveAction(room, a.action, m.target, conn.pid);
-    drain(room);
+    if (!gameAct(room, conn.pid, 'choose', { target: m.target })) { err(conn, 'Pick an active player.'); return; }
     sync(room); return;
   }
+}
+
+/* ----- shared game action entry points (used by ws handlers and bots) ----- */
+function gameAct(room, pid, type, data) {
+  const g = room.game; if (!g || !room.players[pid] || !g.pstate[pid]) return false;
+  if (type === 'hit' || type === 'stay') {
+    if (g.phase !== 'turn' || !g.awaiting || g.awaiting.type !== 'hitstay' || g.awaiting.pid !== pid) return false;
+    const ps = g.pstate[pid];
+    if (type === 'stay') {
+      if (ps.cards.length + ps.mods.length === 0) return false;
+      g.awaiting = null; g.pendingAdvance = true; ps.status = 'stayed';
+      log(room, `${room.players[pid].name} STAYS and banks the points`);
+      drain(room);
+    } else {
+      g.awaiting = null; g.pendingAdvance = true;
+      log(room, `${room.players[pid].name} hits…`);
+      drawFor(room, pid, 'hit');
+      drain(room);
+    }
+    return true;
+  }
+  if (type === 'choose') {
+    if (!g.awaiting || g.awaiting.type !== 'choose' || g.awaiting.pid !== pid) return false;
+    const a = g.awaiting;
+    if (!data || !a.eligible.includes(data.target)) return false;
+    g.awaiting = null;
+    resolveAction(room, a.action, data.target, pid);
+    drain(room);
+    return true;
+  }
+  return false;
+}
+
+/* ----- bots (host-addable seats, server-driven) ----- */
+function addBot(room) {
+  if (room.status !== 'waiting' || room.seats.length >= MAX_PLAYERS) return;
+  const pid = uid(6);
+  const taken = Object.values(room.players).map(p => p.name.toLowerCase());
+  let name = 'Bot', i = 2;
+  while (taken.includes(name.toLowerCase())) { name = 'Bot ' + i; i++; }
+  room.players[pid] = { id: pid, name, connected: true, ready: true, score: 0, conn: null, isBot: true };
+  room.seats.push(pid);
+  log(room, `🤖 ${name} joined the room`);
+  sync(room);
+}
+
+function scheduleBot(room) {
+  const g = room.game; if (!g || !g.awaiting) return;
+  const p = room.players[g.awaiting.pid]; if (!p || !p.isBot) return;
+  const ps = g.pstate[g.awaiting.pid];
+  const key = [g.round, g.awaiting.type, g.awaiting.pid, g.awaiting.action || '', g.turnPid || '', g.deck.length, g.discard.length,
+    (g.awaiting.eligible || []).join(','), ps ? JSON.stringify([ps.cards, ps.mods, ps.second, ps.status]) : ''].join('|');
+  if (room.botKey === key) return;
+  room.botKey = key;
+  clearTimeout(room.botTimer);
+  room.botTimer = setTimeout(() => botPlay(room), BOT_DELAY_MS + crypto.randomInt(Math.max(1, Math.min(450, BOT_DELAY_MS))));
+}
+
+function botPlay(room) {
+  if (room.deleted || !room.game || !room.game.awaiting) return;
+  const a = room.game.awaiting; const p = room.players[a.pid];
+  if (!p || !p.isBot) return;
+  let ok = false;
+  if (a.type === 'hitstay') {
+    const ps = room.game.pstate[a.pid];
+    const n = ps.cards.length + ps.mods.length;
+    const stay = n >= 3 && crypto.randomInt(100) < 55;
+    ok = gameAct(room, a.pid, stay ? 'stay' : 'hit');
+    if (!ok) ok = gameAct(room, a.pid, 'hit');
+  } else if (a.type === 'choose') {
+    const elig = a.eligible; if (elig && elig.length) ok = gameAct(room, a.pid, 'choose', { target: elig[crypto.randomInt(elig.length)] });
+  }
+  if (!ok) room.botKey = '';
+  sync(room);
 }
 
 function joinRoom(room, conn, name) {
@@ -517,7 +596,7 @@ function joinRoom(room, conn, name) {
     let i = 2; while (taken.includes((finalName + ' ' + i).toLowerCase())) i++;
     finalName = finalName + ' ' + i;
   }
-  room.players[pid] = { id: pid, name: finalName, connected: true, ready: false, score: 0, conn };
+  room.players[pid] = { id: pid, name: finalName, connected: true, ready: false, score: 0, conn, isBot: false };
   room.seats.push(pid);
   if (!room.hostId) room.hostId = pid;
   conn.roomId = room.id; conn.pid = pid; conn.name = finalName;

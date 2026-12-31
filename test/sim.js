@@ -110,6 +110,36 @@ function bot_lobby_msg(bot, roomId, resolve) {
   setTimeout(resolve, 300);
 }
 
+
+async function runBotRoom() {
+  const host = new Bot('HostBot');
+  await host.connect();
+  host.send({ t: 'create', name: '' }); // optional name → server assigns a guest name
+  await sleep(150);
+  const rid = host.roomId;
+  if (!rid) throw new Error('bot room not created');
+  host.send({ t: 'add_bot' });
+  await sleep(80);
+  host.send({ t: 'add_bot' });
+  await sleep(200);
+  const st = host.state;
+  if (!st || st.players.length !== 3) throw new Error('bots not added: ' + (st ? st.players.length : 'no state'));
+  const bots = st.players.filter(p => p.isBot);
+  const hostP = st.players.find(p => p.id === host.pid);
+  if (bots.length !== 2) throw new Error('expected 2 bots');
+  if (!hostP.name || hostP.name === 'Player') throw new Error('guest name not assigned: ' + JSON.stringify(hostP.name));
+  host.send({ t: 'start' });
+  const t0 = Date.now();
+  while (Date.now() - t0 < 90000) {
+    await sleep(60);
+    if (host.state && host.state.status === 'ended') break;
+  }
+  const s = host.state;
+  const ok = s.status === 'ended' && s.players.some(p => p.score >= 200) && s.players.length === 3 && s.players.every(p => p.name.length > 0) && host.errors.length === 0;
+  host.ended = true; host.ws.close();
+  return { ok, rid, hostName: hostP.name, players: s.players.map(p => ({ n: p.name, s: p.score, bot: p.isBot })), errors: host.errors, rounds: s.game ? s.game.round : null };
+}
+
 (async () => {
   // deck unit check
   const { buildDeck } = require(path.join(__dirname, '..', 'server.js'));
@@ -118,7 +148,7 @@ function bot_lobby_msg(bot, roomId, resolve) {
   for (const c of deck) { const k = c.kind === 'num' ? 'n' + c.v : c.kind === 'mod' ? 'm' + c.m : 'a' + c.a; counts[k] = (counts[k] || 0) + 1; }
   console.log('deck total', deck.length, 'num total', Object.entries(counts).filter(([k]) => k[0] === 'n').reduce((a, [, v]) => a + v, 0));
 
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), ROUND_DELAY_MS: '40' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), ROUND_DELAY_MS: '40', BOT_DELAY_MS: '12' }, stdio: ['ignore', 'pipe', 'pipe'] });
   srv.stderr.on('data', d => console.error('[srv]', String(d).trim()));
   await waitHealth();
   console.log('server up');
@@ -133,6 +163,12 @@ function bot_lobby_msg(bot, roomId, resolve) {
       fails++; console.error('room err', e.message);
     }
   }
+  // bot players + optional name test
+  try {
+    const br = await runBotRoom();
+    console.log('bot room:', br.ok ? 'OK' : 'FAIL', JSON.stringify(br));
+    if (!br.ok) fails++;
+  } catch (e) { fails++; console.error('bot room err', e.message); }
   srv.kill();
   console.log(fails ? `FAILED ${fails}` : 'ALL SIMS PASSED');
   process.exit(fails ? 1 : 0);

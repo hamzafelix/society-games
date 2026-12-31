@@ -40,6 +40,7 @@ function handle(m) {
   if (!m || typeof m.t !== 'string') return;
   if (m.t === 'lobby') { S.lobby = m.rooms || []; if (S.view === 'lobby') renderRooms(); return; }
   if (m.t === 'joined') { setSession({ roomId: m.roomId, pid: m.pid, name: S.name }); return; }
+  if (m.t === 'kicked') { toast('You were removed from the room'); setSession(null); S.rulesOpen = false; showLobby(); return; }
   if (m.t === 'error') {
     toast(m.message || 'Something went wrong');
     if (m.message === 'Room not found.') { setSession(null); showLobby(); return; }
@@ -112,7 +113,7 @@ function renderLobby() {
     <h1>Pull up a chair.<br/><em>Bring your people.</em></h1>
     <p class="lead">Social party games in your browser. No accounts, no downloads — type a name, create a room or jump into Quick Play, then share the invite link with the crew.</p>
     <div class="play-box">
-      <input class="input name-input" id="name-input" maxlength="16" autocomplete="off" placeholder="Your name" value="${esc(S.name)}" aria-label="Your name"/>
+      <input class="input name-input" id="name-input" maxlength="16" autocomplete="off" placeholder="Your name (optional)" value="${esc(S.name)}" aria-label="Your name"/>
       ${pre && !getSession() ? `<span class="wait-hint" style="padding:6px 12px">Invited to room <span class="code-chip">${esc(pre)}</span></span>` : ''}
     </div>
     <div class="actions-row">
@@ -215,15 +216,17 @@ function waitingHTML(R) {
   const host = R.players.find(p => p.isHost);
   const seats = R.players.map((p) => `
     <div class="seat ${p.id === R.you ? 'you' : ''}">
-      <span class="avatar">${esc((p.name || '?').slice(0, 1).toUpperCase())}</span>
+      <span class="avatar ${p.isBot ? 'botav' : ''}">${p.isBot ? '🤖' : esc((p.name || '?').slice(0, 1).toUpperCase())}</span>
       <div style="min-width:0">
         <div class="sname">${esc(p.name)}</div>
         <div class="stags">
           ${p.isHost ? '<span class="tag host">host</span>' : ''}
           ${p.id === R.you ? '<span class="tag you">you</span>' : ''}
+          ${p.isBot ? '<span class="tag bot">bot</span>' : ''}
           ${!p.connected ? '<span class="tag off">away…</span>' : p.ready ? '<span class="tag ready">ready</span>' : '<span class="tag off">not ready</span>'}
         </div>
       </div>
+      ${me.isHost && p.id !== R.you ? `<button class="seat-x" data-act="kick" data-pid="${esc(p.id)}" title="Remove ${esc(p.name)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}
     </div>`).join('');
   return `
   <div class="waiting-wrap">
@@ -237,6 +240,7 @@ function waitingHTML(R) {
       <div class="room-fine">Share the room code <code>${esc(R.id)}</code> or the invite link — friends join with just a name.</div>
       <div class="actions-row">
         <button class="btn ${me.ready ? 'lime' : 'ghost'}" data-act="ready">${me.ready ? '✓ Ready' : 'I\'m ready'}</button>
+        ${me.isHost && R.players.length < R.maxPlayers ? `<button class="btn ghost" data-act="add-bot">Add bot</button>` : ''}
         ${me.isHost ? `<button class="btn gold" data-act="start" ${R.players.length < 2 ? 'disabled' : ''}>Start game</button>` : ''}
       </div>
     </div>
@@ -262,7 +266,7 @@ function playerColHTML(R, p, g) {
     <div class="p-head">
       <span class="p-dot"></span>
       <span class="p-name">${esc(p.name)}</span>
-      <span class="p-tags">${p.isHost ? '<span class="p-tag host">host</span>' : ''}${p.id === R.you ? '<span class="p-tag you">you</span>' : ''}</span>
+      <span class="p-tags">${p.isBot ? '<span class="p-tag bot">bot</span>' : ''}${p.isHost ? '<span class="p-tag host">host</span>' : ''}${p.id === R.you ? '<span class="p-tag you">you</span>' : ''}</span>
     </div>
     <div class="p-score"><b>${p.score}</b><small>pts</small>${p.roundScore != null ? `<span class="p-delta">+${p.roundScore}</span>` : ''}</div>
     <div class="cards">${cards}</div>
@@ -471,19 +475,19 @@ document.addEventListener('click', (e) => {
   const act = el.dataset.act;
   if (act === 'noop') return;
   if (act === 'home') { if (S.room) doLeave(); else showLobby(); return; }
-  if (act === 'quick' || act === 'play-flip7') { if (ensureName()) send({ t: 'quick', name: S.name }); return; }
+  if (act === 'quick' || act === 'play-flip7') { send({ t: 'quick', name: S.name }); return; }
   if (act === 'create') {
-    if (!ensureName()) return;
     send({ t: 'create', name: S.name, roomName: ($('#room-name-input') || {}).value || '' });
     return;
   }
   if (act === 'join') {
-    if (!ensureName()) return;
     const code = (el.dataset.room || ($('#join-code') || {}).value || '').toUpperCase().trim();
     if (code.length !== 4) { toast('Enter a 4-letter room code'); return; }
     send({ t: 'join', roomId: code, name: S.name });
     return;
   }
+  if (act === 'add-bot') { send({ t: 'add_bot' }); return; }
+  if (act === 'kick') { const pid = el.dataset.pid; if (pid) send({ t: 'kick', pid }); return; }
   if (act === 'rules') { S.rulesOpen = true; renderModal(); return; }
   if (act === 'close-rules') { S.rulesOpen = false; renderModal(); return; }
   if (act === 'copy-link') {

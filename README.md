@@ -15,6 +15,8 @@ Press-your-luck card game for 2–8 players, first to **200 points** wins.
 
 - **Lobby** — live list of open rooms, create a room (optional name), join by code, or **Quick Play** auto-match
 - **Rooms** — share a 4-letter code or invite link; host starts when 2+ players are in; ready toggles; instant rematch after a game
+- **Bot players** — the host can add server-driven bots in the waiting room (and remove them) to fill seats; they hit, stay and pick action targets on their own
+- **Optional names** — leave the name blank and you get a fun guest name (e.g. "Fuzzy Koala"); nothing blocks you from playing
 - **Live table** — real-time board over WebSocket: every player's cards, running totals, deck count, drawn card, event feed
 - **Refresh-safe** — seats are kept through a browser refresh (20s reconnect grace); no account needed
 - **Built for more games** — the room/lobby layer is game-agnostic; Flip 7 lives behind one module, more games slot in next
@@ -26,12 +28,12 @@ npm install
 npm start            # http://localhost:3000
 ```
 
-Env: `PORT` (default 3000), `ROUND_DELAY_MS` (default 8000, pause between rounds).
+Env: `PORT` (default 3000), `ROUND_DELAY_MS` (default 8000, pause between rounds), `BOT_DELAY_MS` (default 850, thinking time for bot players).
 
 ## Tests
 
 ```bash
-npm test             # protocol-level simulation: 3 auto-players, 8 full games to 200, deck checks
+npm test             # protocol simulation: 8 full 3-bot games + a host-vs-2-server-bots game (blank name too)
 ```
 
 ## Deploy
