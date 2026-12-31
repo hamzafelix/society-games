@@ -118,7 +118,7 @@ function renderLobby() {
     <div class="actions-row">
       <button class="btn gold big" data-act="quick">⚡ Quick Play</button>
       <input class="input room-name-input" id="room-name-input" maxlength="28" autocomplete="off" placeholder="Room name (optional)" aria-label="Room name"/>
-      <button class="btn ghost big" data-act="create">＋ Create room</button>
+      <button class="btn ghost big" data-act="create">Create room</button>
     </div>
     <div class="actions-row" style="margin-top:10px">
       <span class="divider-text">Have a code?</span>
@@ -232,7 +232,7 @@ function waitingHTML(R) {
       ${R.players.length < 2 ? ' Need at least 2 players.' : ''}
       ${R.autoStartAt ? ` Auto-starting in <b id="cd-auto">…</b>` : ''}</div>
     </div>
-    <div class="seats">${seats}${R.players.length < R.maxPlayers ? `<div class="seat" style="border-style:dashed;color:#6b7894"><span class="avatar">＋</span><span style="font-size:.82rem">invite a friend…</span></div>` : ''}</div>
+    <div class="seats">${seats}${R.players.length < R.maxPlayers ? `<div class="seat" style="border-style:dashed;color:#6b7894"><span class="avatar">+</span><span style="font-size:.82rem">invite a friend…</span></div>` : ''}</div>
     <div class="ready-row">
       <div class="room-fine">Share the room code <code>${esc(R.id)}</code> or the invite link — friends join with just a name.</div>
       <div class="actions-row">
