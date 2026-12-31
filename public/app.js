@@ -53,6 +53,7 @@ function handle(m) {
   if (m.t === 'joined') { setSession({ roomId: m.roomId, pid: m.pid, name: S.name }); return; }
   if (m.t === 'kicked') { toast('You were removed from the room'); setSession(null); S.rulesOpen = false; showLobby(); return; }
   if (m.t === 'error') {
+    SFX.play('err');
     toast(m.message || 'Something went wrong');
     if (m.message === 'Room not found.') { setSession(null); showLobby(); return; }
     return;
@@ -61,7 +62,7 @@ function handle(m) {
     const R = m.room;
     const changed = S.roomId !== R.id;
     S.roomId = R.id;
-    if (changed) { S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; S.fxSeq = null; }
+    if (changed) { S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; S.fxSeq = null; S.wasMyTurn = false; }
     const entering = S.view !== 'room';
     S.room = R;
     setSession({ roomId: R.id, pid: R.you, name: (R.players.find(p => p.id === R.you) || {}).name || S.name });
@@ -83,6 +84,108 @@ function toast(msg) {
   $('#toasts').appendChild(t);
   setTimeout(() => { t.style.opacity = '0'; t.style.transform = 'translateY(6px)'; }, 2400);
   setTimeout(() => t.remove(), 2800);
+}
+
+/* ------------------------------ sound effects ------------------------------ */
+const SFX = (() => {
+  let ctx = null, master = null, noiseBuf = null;
+  let muted = false;
+  try { muted = localStorage.getItem('sg_mute') === '1'; } catch (e) {}
+  const VOL = 0.5;
+  function ensure() {
+    if (ctx) { if (ctx.state === 'suspended') { ctx.resume().catch(() => {}); } return true; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    try {
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = muted ? 0 : VOL;
+      master.connect(ctx.destination);
+    } catch (e) { ctx = null; return false; }
+    return true;
+  }
+  function unlock() { if (ensure() && ctx && ctx.state === 'suspended') ctx.resume().catch(() => {}); }
+  function noiseBuffer() {
+    if (noiseBuf) return noiseBuf;
+    const len = Math.floor(ctx.sampleRate * 1.3);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    noiseBuf = buf; return buf;
+  }
+  function tone(freq, dur, opt = {}) {
+    if (!ctx) return;
+    const t0 = ctx.currentTime + (opt.delay || 0);
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = opt.type || 'sine';
+    o.frequency.setValueAtTime(freq, t0);
+    if (opt.slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(20, opt.slideTo), t0 + dur);
+    const v = opt.vol == null ? 0.16 : opt.vol;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(v, t0 + Math.min(0.02, dur * 0.3));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g).connect(master);
+    o.start(t0); o.stop(t0 + dur + 0.06);
+  }
+  function noise(dur, opt = {}) {
+    if (!ctx) return;
+    const t0 = ctx.currentTime + (opt.delay || 0);
+    const src = ctx.createBufferSource(); src.buffer = noiseBuffer();
+    const f = ctx.createBiquadFilter(); f.type = opt.filter || 'lowpass';
+    f.frequency.setValueAtTime(opt.freq || 1200, t0);
+    if (opt.to) f.frequency.exponentialRampToValueAtTime(Math.max(30, opt.to), t0 + dur);
+    f.Q.value = opt.q || 0.8;
+    const g = ctx.createGain(); const v = opt.vol == null ? 0.22 : opt.vol;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(v, t0 + (opt.attack || 0.012));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(f).connect(g).connect(master);
+    src.start(t0); src.stop(t0 + dur + 0.06);
+  }
+  const lib = {
+    click() { tone(520, .05, { type: 'triangle', vol: .07 }); },
+    ui() { tone(440, .06, { type: 'triangle', vol: .08, slideTo: 660 }); },
+    draw() { noise(.09, { filter: 'bandpass', freq: 2400, q: 1.5, vol: .15 }); tone(640, .05, { type: 'triangle', vol: .05, delay: .01 }); },
+    turn() { tone(880, .1, { vol: .09 }); tone(1320, .16, { vol: .08, delay: .09 }); },
+    stay() { tone(660, .09, { type: 'triangle', vol: .12 }); tone(990, .14, { type: 'triangle', vol: .12, delay: .08 }); },
+    join() { tone(520, .07, { type: 'triangle', vol: .09 }); tone(780, .1, { type: 'triangle', vol: .09, delay: .07 }); },
+    action() { noise(.18, { filter: 'bandpass', freq: 900, to: 2600, vol: .12 }); tone(420, .12, { type: 'triangle', vol: .08, slideTo: 880 }); },
+    bust() {
+      noise(.65, { filter: 'lowpass', freq: 1600, to: 70, vol: .55, attack: .005 });
+      tone(140, .5, { type: 'sawtooth', vol: .2, slideTo: 38 });
+      tone(70, .55, { type: 'sine', vol: .28, delay: .02, slideTo: 30 });
+      noise(.12, { filter: 'highpass', freq: 1800, vol: .18 });
+    },
+    freeze() { [1568, 2093, 2637].forEach((f, i) => tone(f, .22, { type: 'triangle', vol: .07, delay: i * .055 })); noise(.35, { filter: 'highpass', freq: 2600, vol: .09 }); },
+    flip3() { tone(220, .16, { type: 'sawtooth', vol: .16, slideTo: 980 }); noise(.12, { filter: 'highpass', freq: 1400, vol: .18 }); tone(160, .14, { type: 'sawtooth', vol: .13, delay: .12, slideTo: 720 }); },
+    second() { [523, 659, 784].forEach((f, i) => tone(f, .16, { type: 'triangle', vol: .09, delay: i * .07 })); },
+    flip7() { [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, .14, { type: 'triangle', vol: .11, delay: i * .075 })); tone(1568, .5, { type: 'sine', vol: .09, delay: .4 }); },
+    win() { [392, 523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, .16, { type: 'triangle', vol: .12, delay: i * .09 })); [523, 659, 784].forEach(f => tone(f, .7, { type: 'sine', vol: .06, delay: .58 })); noise(.4, { filter: 'highpass', freq: 3200, vol: .05, delay: .5 }); },
+    round() { tone(392, .12, { type: 'triangle', vol: .07 }); tone(523, .16, { type: 'triangle', vol: .07, delay: .09 }); },
+    err() { tone(200, .14, { type: 'square', vol: .06, slideTo: 140 }); }
+  };
+  function play(name) {
+    if (muted) return;
+    if (!ensure()) return;
+    const fn = lib[name];
+    if (fn) { try { fn(); } catch (e) {} }
+  }
+  function toggle() {
+    muted = !muted;
+    try { localStorage.setItem('sg_mute', muted ? '1' : '0'); } catch (e) {}
+    if (master) master.gain.value = muted ? 0 : VOL;
+    if (!muted) unlock();
+    return muted;
+  }
+  return { play, unlock, toggle, isMuted: () => muted };
+})();
+function updateMuteBtn() {
+  const b = document.getElementById('sound-btn'); if (!b) return;
+  const muted = SFX.isMuted();
+  b.classList.toggle('muted', muted);
+  b.innerHTML = `<span class="snd-ic" aria-hidden="true">${muted
+    ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor" stroke="none"/><path d="M17 9l5 6M22 9l-5 6"/></svg>'
+    : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor" stroke="none"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>'}</span><span class="snd-txt">${muted ? 'Muted' : 'Sound'}</span>`;
 }
 
 /* --------------------------------- helpers --------------------------------- */
@@ -139,7 +242,7 @@ function statusBadge(p) {
 /* --------------------------------- views ----------------------------------- */
 function showLobby() {
   S.view = 'lobby'; S.room = null; S.roomId = null;
-  S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; S.fxSeq = null;
+  S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; S.fxSeq = null; S.wasMyTurn = false;
   $('#view-room').hidden = true; $('#view-room').style.display = 'none';
   $('#view-lobby').hidden = false; $('#view-lobby').style.display = '';
   history.replaceState(null, '', location.pathname);
@@ -427,6 +530,8 @@ function renderRoom() {
   const prev = S.gsnap;
   let body = '';
   if (R.status === 'waiting') {
+    const known = S.seatIds;
+    if (known && R.players.some(p => !known.includes(p.id))) SFX.play('join');
     body = waitingHTML(R);
     S.gsnap = null;
   } else if (R.game) {
@@ -446,10 +551,24 @@ function renderRoom() {
   }
   v.innerHTML = topHTML(R) + body;
   renderModal();
-  const fx = R.game && R.game.fx;
+  const g = R.game;
+  const fx = g && g.fx;
+  let playedFx = false;
   if (fx && fx.type) {
     if (S.fxSeq === null) S.fxSeq = fx.seq;                 // don't replay old FX on load/resume
-    else if (fx.seq !== S.fxSeq) { S.fxSeq = fx.seq; playFx(fx, R); }
+    else if (fx.seq !== S.fxSeq) { S.fxSeq = fx.seq; playFx(fx, R); playedFx = true; }
+  }
+  if (g) {
+    if (!playedFx && v.querySelector('.card.fresh')) SFX.play('draw');
+    const myTurn = !!(g.phase === 'turn' && g.awaiting && g.awaiting.type === 'hitstay' && g.awaiting.pid === R.you);
+    if (myTurn && !S.wasMyTurn) SFX.play('turn');
+    S.wasMyTurn = myTurn;
+    if (prev && prev.round !== g.round) SFX.play('round');
+  } else {
+    S.wasMyTurn = false;
+  }
+  if (R.status === 'waiting') {
+    // waitingHTML already updated S.seatIds; pop sound handled there via S.lastSeatPop
   }
 }
 
@@ -467,6 +586,9 @@ function playFx(fx, R) {
   const token = (S.fxToken = (S.fxToken || 0) + 1);
   const clearIn = (ms) => setTimeout(() => { if (S.fxToken === token) FX_CLEAR(); }, ms);
   const flashMat = (cls, ms) => { if (el) { el.classList.add(cls); setTimeout(() => el.classList.remove(cls), ms); } };
+  const fxSound = { bust: 'bust', freeze: 'freeze', flip3: 'flip3', second: 'second', flip7: 'flip7' }[fx.type];
+  if (fxSound) SFX.play(fxSound);
+  else if (fx.type === 'action') SFX.play(fx.action === 'second' ? 'second' : 'action');
   const stampShake = () => { if (felt) { felt.classList.remove('fx-shake'); void felt.offsetWidth; felt.classList.add('fx-shake'); setTimeout(() => felt.classList.remove('fx-shake'), 620); } };
   if (fx.type === 'bust') {
     const debris = Array.from({ length: 18 }, (_, i) => {
@@ -613,6 +735,7 @@ function renderModal() {
   if (key === S.modalKey) return;
   S.modalKey = key;
   root.innerHTML = html;
+  if (key.startsWith('ended|')) SFX.play('win');
 }
 
 function rulesModalHTML() {
@@ -683,6 +806,13 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const act = el.dataset.act;
   if (act === 'noop') return;
+  if (act === 'mute') {
+    const m = SFX.toggle(); updateMuteBtn(); SFX.play('ui');
+    toast(m ? 'Sound off' : 'Sound on'); return;
+  }
+  if (!['hit', 'stay', 'choose', 'mute'].includes(act)) SFX.play('click');
+  if (act === 'stay') SFX.play('stay');
+  if (act === 'choose') SFX.play('ui');
   if (act === 'home') { if (S.room) doLeave(); else showLobby(); return; }
   if (act === 'quick' || act === 'play-flip7') { send({ t: 'quick', name: S.name }); return; }
   if (act === 'create') {
@@ -728,6 +858,10 @@ function doLeave() {
   showLobby();
 }
 
+document.addEventListener('pointerdown', () => SFX.unlock(), { capture: true, passive: true });
+document.addEventListener('keydown', () => SFX.unlock());
+
 /* ---------------------------------- boot ----------------------------------- */
 renderLobby();
+updateMuteBtn();
 connect();

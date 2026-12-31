@@ -22,7 +22,9 @@ Press-your-luck card game for 2–8 players, first to **200 points** wins.
 - **Built for more games** — the room/lobby layer is game-agnostic; Flip 7 lives behind one module, more games slot in next
 - **Visuals & motion** — animated aurora backdrop, floating hero card fan, gold-serif display type, deal/flip card animations, turn-glow panels, bust shake, score pops, staggered modals and end-of-game confetti; self-hosted fonts (no external font CDN)
 - **Cards & table** — game cards styled like real playing cards (paper stock, triple border frame, corner indices, coloured number medallions, gold-foil modifiers, SVG-icon action cards, patterned card backs) laid out on a wood-rail felt poker table with player mats, dealer button and a taped paper dealer's log
-- **Dramatic FX with pacing** — busts get a comic explosion + BUST! stamp + RIP tombstone; Freeze / Flip Three / Second Chance / Flip 7 fire targeted effects with banners; the server briefly holds the game (1.7s bust, 1.3s actions, one card at a time during Flip Three, 6.2s… scaled by `PAUSE_SCALE`) so everyone can watch before play continues
+- **Dramatic FX with pacing** — busts get a comic explosion + BUST! stamp + RIP tombstone; Freeze / Flip Three / Second Chance / Flip 7 fire targeted effects with banners; the server briefly holds the game (1.7s bust, 1.3s actions, one card at a time during Flip Three — scaled by `PAUSE_SCALE`) so everyone can watch before play continues
+- **Sound effects** — fully synthesized in the browser (Web Audio, no audio files): card draws, turn ping, stay chime, button clicks, join pop, boom on bust, icy freeze, lightning zap, shield chime, Flip 7 + winner fanfares, with a persistent mute toggle (speaker button in the header)
+- **Phone-ready** — safe-area aware, 16px inputs (no iOS zoom), touch-friendly hit areas, hover effects gated to pointer devices, compact layout for small/landscape screens that keeps Hit/Stay above the fold
 
 ## Run locally
 

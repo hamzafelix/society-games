@@ -6,6 +6,9 @@
 <title>Society Games — party games with friends</title>
 <meta name="description" content="Play Flip 7 and other party games with friends. No sign-up — pick a name, join a room or hit Quick Play."/>
 <meta name="theme-color" content="#0a0f1c"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <link rel="stylesheet" href="/styles.css"/>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23101626'/%3E%3Ctext x='32' y='45' font-size='38' text-anchor='middle' fill='%23ffc857'%3E%E2%9C%BA%3C/text%3E%3C/svg%3E"/>
 </head>
@@ -24,6 +27,7 @@
   </button>
   <div class="head-right">
     <span class="live-pip" title="Servers online"><i></i> live</span>
+    <button class="btn ghost small sound-btn" id="sound-btn" data-act="mute" aria-label="Toggle sound" title="Sound on/off"><span class="snd-ic" aria-hidden="true"></span><span class="snd-txt">Sound</span></button>
     <button class="btn ghost small" data-act="rules">How to play</button>
   </div>
 </header>
