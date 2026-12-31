@@ -8,6 +8,11 @@ const S = {
   lobby: [], room: null, view: 'lobby', rulesOpen: false,
   preRoom: (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 4),
   connected: false,
+  outbox: [], roomId: null,
+  gsnap: null,      // previous game snapshot for animation diffs
+  seatIds: null,    // previous waiting-room seat ids
+  modalKey: null,   // current modal identity
+  feedKey: null,    // last rendered log id
 };
 
 /* ------------------------------- session stg ------------------------------- */
@@ -53,14 +58,19 @@ function handle(m) {
   }
   if (m.t === 'roomstate') {
     const R = m.room;
+    const changed = S.roomId !== R.id;
+    S.roomId = R.id;
+    if (changed) { S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; }
+    const entering = S.view !== 'room';
     S.room = R;
     setSession({ roomId: R.id, pid: R.you, name: (R.players.find(p => p.id === R.you) || {}).name || S.name });
-    if (S.view !== 'room') { S.view = 'room'; history.replaceState(null, '', '?room=' + R.id); }
+    if (entering) { S.view = 'room'; history.replaceState(null, '', '?room=' + R.id); }
     $('#view-lobby').hidden = true;
     $('#view-room').hidden = false;
     $('#view-room').style.display = '';
     $('#view-lobby').style.display = 'none';
     renderRoom();
+    if (entering) animateView($('#view-room'));
     return;
   }
 }
@@ -75,13 +85,25 @@ function toast(msg) {
 }
 
 /* --------------------------------- helpers --------------------------------- */
-function ensureName() {
-  if (S.name && S.name.trim()) return true;
-  toast('Pick a name first');
-  const inp = $('#name-input'); if (inp) { inp.focus(); inp.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
-  return false;
-}
 function hueFor(v) { return (v * 27 + 215) % 360; }
+function hueForName(name) {
+  let h = 0; for (const ch of String(name || '')) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return (h + 170) % 360;
+}
+const CONF_COLORS = ['#ffc857', '#7cf29c', '#9385ff', '#5ad1ff', '#ff6b6b', '#ffffff', '#ff8ad8'];
+function confettiHTML(n = 64) {
+  let out = '';
+  for (let i = 0; i < n; i++) {
+    const x = 2 + ((i * 37) % 96), dx = ((i * 53) % 110) - 55, d = 3.1 + ((i * 29) % 16) / 10;
+    const dl = ((i * 13) % 80) / 100, r = 240 + ((i * 71) % 700);
+    const w = 6 + (i % 5), h = 10 + ((i * 7) % 9);
+    out += `<i style="--x:${x}%;--dx:${dx}px;--d:${d}s;--dl:${dl}s;--r:${r}deg;--w:${w}px;--h:${h}px;--c:${CONF_COLORS[i % CONF_COLORS.length]}"></i>`;
+  }
+  return `<div class="confetti" aria-hidden="true">${out}</div>`;
+}
+function lastCardKey(g) {
+  return g.lastCard ? `${g.round}|${g.lastCard.pid}|${JSON.stringify(g.lastCard.card)}|${g.deckCount}` : '';
+}
 function numCard(v, cls = '') { return `<span class="card num ${cls}" data-v="${v}" style="--h:${hueFor(v)}"><span class="cv">${v}</span></span>`; }
 function modCard(m, cls = '') { return `<span class="card mod ${cls}">${m === 'x2' ? '×2' : esc(m)}</span>`; }
 function cardHTML(c, cls = '') {
@@ -99,13 +121,20 @@ function statusBadge(p) {
 
 /* --------------------------------- views ----------------------------------- */
 function showLobby() {
-  S.view = 'lobby'; S.room = null;
+  S.view = 'lobby'; S.room = null; S.roomId = null;
+  S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null;
   $('#view-room').hidden = true; $('#view-room').style.display = 'none';
   $('#view-lobby').hidden = false; $('#view-lobby').style.display = '';
   history.replaceState(null, '', location.pathname);
   renderLobby();
   renderModal();
   send({ t: 'lobby' });
+  animateView($('#view-lobby'));
+}
+
+function animateView(el) {
+  if (!el) return;
+  el.classList.remove('view-enter'); void el.offsetWidth; el.classList.add('view-enter');
 }
 
 function renderLobby() {
@@ -117,25 +146,27 @@ function renderLobby() {
     <p class="eyebrow">Party games · no sign-up</p>
     <h1>Pull up a chair.<br/><em>Bring your people.</em></h1>
     <p class="lead">Social party games in your browser. No accounts, no downloads — type a name, create a room or jump into Quick Play, then share the invite link with the crew.</p>
-    <div class="play-box">
+    <div class="actions-row play-box">
       <input class="input name-input" id="name-input" maxlength="16" autocomplete="off" placeholder="Your name (optional)" value="${esc(S.name)}" aria-label="Your name"/>
+      <button class="btn gold big" data-act="quick">⚡ Quick Play</button>
       ${pre && !getSession() ? `<span class="wait-hint" style="padding:6px 12px">Invited to room <span class="code-chip">${esc(pre)}</span></span>` : ''}
     </div>
-    <div class="actions-row">
-      <button class="btn gold big" data-act="quick">⚡ Quick Play</button>
+    <div class="actions-row" style="margin-top:10px">
       <input class="input room-name-input" id="room-name-input" maxlength="28" autocomplete="off" placeholder="Room name (optional)" aria-label="Room name"/>
-      <button class="btn ghost big" data-act="create">Create room</button>
+      <button class="btn ghost big" data-act="create">Create a room</button>
     </div>
     <div class="actions-row" style="margin-top:10px">
       <span class="divider-text">Have a code?</span>
       <input class="input code" id="join-code" maxlength="4" autocomplete="off" placeholder="CODE" value="${esc(pre)}" aria-label="Room code"/>
-      <button class="btn violet" data-act="join">Join room</button>
+      <button class="btn ghost" data-act="join">Join room</button>
     </div>
     </div>
     <div class="hero-art" aria-hidden="true">
-      <div class="art-card a1" style="--h:${hueFor(3)}">3</div>
-      <div class="art-card a2" style="--h:${hueFor(7)}">7</div>
+      <span class="art-spark s1">✦</span><span class="art-spark s2">✦</span><span class="art-spark s3">✦</span>
+      <div class="art-card a1" data-v="3" style="--h:${hueFor(3)}">3</div>
+      <div class="art-card a2" data-v="7" style="--h:${hueFor(7)}">7</div>
       <div class="art-card a3 mod">×2</div>
+      <div class="art-card a4 act">❄</div>
       <div class="art-chip">Flip 7 <b>+15</b></div>
     </div>
   </section>
@@ -219,9 +250,10 @@ function topHTML(R) {
 function waitingHTML(R) {
   const me = R.players.find(p => p.id === R.you) || { ready: false, isHost: false };
   const host = R.players.find(p => p.isHost);
-  const seats = R.players.map((p) => `
-    <div class="seat ${p.id === R.you ? 'you' : ''}">
-      <span class="avatar ${p.isBot ? 'botav' : ''}">${p.isBot ? '🤖' : esc((p.name || '?').slice(0, 1).toUpperCase())}</span>
+  const wasSeated = S.seatIds;
+  const seats = R.players.map((p, idx) => `
+    <div class="seat ${p.id === R.you ? 'you' : ''} ${(!wasSeated || !wasSeated.includes(p.id)) ? 'seat-in' : ''}" style="--i:${idx}">
+      <span class="avatar ${p.isBot ? 'botav' : ''}"${p.isBot ? '' : ` style="--ah:${hueForName(p.name)}"`}>${p.isBot ? '🤖' : esc((p.name || '?').slice(0, 1).toUpperCase())}</span>
       <div style="min-width:0">
         <div class="sname">${esc(p.name)}</div>
         <div class="stags">
@@ -233,6 +265,7 @@ function waitingHTML(R) {
       </div>
       ${me.isHost && p.id !== R.you ? `<button class="seat-x" data-act="kick" data-pid="${esc(p.id)}" title="Remove ${esc(p.name)}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}
     </div>`).join('');
+  S.seatIds = R.players.map(p => p.id);
   return `
   <div class="waiting-wrap">
     <div class="wait-hint">
@@ -240,7 +273,7 @@ function waitingHTML(R) {
       ${R.players.length < 2 ? ' Need at least 2 players.' : ''}
       ${R.autoStartAt ? ` Auto-starting in <b id="cd-auto">…</b>` : ''}</div>
     </div>
-    <div class="seats">${seats}${R.players.length < R.maxPlayers ? `<div class="seat" style="border-style:dashed;color:#6b7894"><span class="avatar">+</span><span style="font-size:.82rem">invite a friend…</span></div>` : ''}</div>
+    <div class="seats">${seats}${R.players.length < R.maxPlayers ? `<div class="seat seat-invite"><span class="avatar">+</span><span style="font-size:.82rem">invite a friend…</span></div>` : ''}</div>
     <div class="ready-row">
       <div class="room-fine">Share the room code <code>${esc(R.id)}</code> or the invite link — friends join with just a name.</div>
       <div class="actions-row">
@@ -252,20 +285,44 @@ function waitingHTML(R) {
   </div>`;
 }
 
-function gameTopHTML(R, g) {
+function gameTopHTML(R, g, pop) {
   const names = Object.fromEntries(R.players.map(p => [p.id, p.name]));
   return `
   <div class="game-top">
-    <span class="round-chip">Round ${g.round}</span>
+    <span class="round-chip${pop ? ' round-pop' : ''}">Round ${g.round}</span>
     <span class="goal-chip">First to <b>${R.targetScore}</b> points wins</span>
     <span class="goal-chip">Dealer: <b>${esc(names[g.dealerPid] || '—')}</b></span>
   </div>`;
 }
 
-function playerColHTML(R, p, g) {
+function playerColHTML(R, p, g, prev) {
   const isTurn = g.turnPid === p.id && (g.phase === 'turn');
-  const classes = ['pcol', isTurn ? 'is-turn' : '', p.id === R.you ? 'is-you' : '', p.status || '', p.connected ? '' : 'off'].join(' ');
-  const cards = (p.cards || []).map(v => numCard(v)).join('') + (p.mods || []).map(m => modCard(m)).join('');
+  const pv = prev && prev.players ? prev.players[p.id] : null;
+  const sameRound = !!(pv && prev.round === g.round);
+  const freshBase = sameRound ? { nc: pv.nc || 0, nm: pv.nm || 0 } : (pv && prev.round === g.round - 1 ? { nc: 0, nm: 0 } : null);
+  const nums = p.cards || [], mods = p.mods || [];
+  let freshN = 0, freshM = 0;
+  if (freshBase) {
+    freshN = Math.min(nums.length, Math.max(0, nums.length - freshBase.nc));
+    freshM = Math.min(mods.length, Math.max(0, mods.length - freshBase.nm));
+  }
+  const cards = nums.map((v, i) => numCard(v, i >= nums.length - freshN ? 'fresh' : '')).join('')
+    + mods.map((m, i) => modCard(m, i >= mods.length - freshM ? 'fresh' : '')).join('');
+  const justBust = sameRound && pv.status && pv.status !== 'busted' && p.status === 'busted';
+  const justStay = sameRound && pv.status && pv.status !== 'stayed' && p.status === 'stayed';
+  const justChill = sameRound && pv.status && pv.status !== 'frozen' && p.status === 'frozen';
+  const justFlip7 = sameRound && p.flip7 && !pv.flip7;
+  const bump = !!(pv && pv.score !== p.score);
+  let pot = 0;
+  if (p.status !== 'busted') {
+    const sumN = nums.reduce((a, b) => a + b, 0);
+    const x2 = mods.includes('x2') ? 2 : 1;
+    let flat = 0; for (const m of mods) if (m !== 'x2') flat += parseInt(String(m).replace('+', ''), 10) || 0;
+    pot = sumN * x2 + flat;
+  }
+  const classes = ['pcol', isTurn ? 'is-turn' : '', p.id === R.you ? 'is-you' : '', p.status || '', p.connected ? '' : 'off',
+    justBust ? 'just-busted' : '', justStay ? 'just-stayed' : '', justChill ? 'just-chill' : '', justFlip7 ? 'just-flip7' : '']
+    .filter(Boolean).join(' ');
   return `
   <div class="${classes}">
     <div class="p-head">
@@ -273,7 +330,7 @@ function playerColHTML(R, p, g) {
       <span class="p-name">${esc(p.name)}</span>
       <span class="p-tags">${p.isBot ? '<span class="p-tag bot">bot</span>' : ''}${p.isHost ? '<span class="p-tag host">host</span>' : ''}${p.id === R.you ? '<span class="p-tag you">you</span>' : ''}</span>
     </div>
-    <div class="p-score"><b>${p.score}</b><small>pts</small>${p.roundScore != null ? `<span class="p-delta">+${p.roundScore}</span>` : ''}</div>
+    <div class="p-score"><b class="${bump ? 'bump' : ''}">${p.score}</b><small>pts</small>${p.roundScore != null ? `<span class="p-delta">+${p.roundScore}</span>` : (pot > 0 ? `<span class="p-pot" title="Points you'd bank if you stay right now">+${pot}</span>` : '')}</div>
     <div class="cards">${cards}</div>
     <div class="p-status">
       ${p.flip7 ? '<span class="st flip7">Flip 7 · +15</span>' : ''}
@@ -283,13 +340,15 @@ function playerColHTML(R, p, g) {
   </div>`;
 }
 
-function consoleHTML(R, g) {
+function consoleHTML(R, g, prev) {
   const me = R.players.find(p => p.id === R.you);
   const nameOf = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
+  const lcFresh = !prev || prev.lc !== lastCardKey(g);
+  const myTurn = !!(g.phase === 'turn' && g.awaiting && g.awaiting.pid === R.you);
   let last = '';
   if (g.lastCard) {
     const lcName = nameOf(g.lastCard.pid);
-    last = `<div class="last-draw"><span class="ld-cap">${esc(lcName)} drew</span><div class="ld-card">${cardHTML(g.lastCard.card, 'lg')}</div></div>`;
+    last = `<div class="last-draw"><span class="ld-cap">${esc(lcName)} drew</span><div class="ld-card${lcFresh ? ' ld-fresh' : ''}">${cardHTML(g.lastCard.card, 'lg')}</div></div>`;
   }
   let action = '';
   const a = g.awaiting;
@@ -317,10 +376,14 @@ function consoleHTML(R, g) {
   } else {
     action = '<div class="prompt">Dealing…</div>';
   }
-  const feed = (R.log || []).slice(-7).map(l => `<li>${esc(l.text)}</li>`).join('');
+  const log = (R.log || []).slice(-7);
+  const lastLogId = R.log && R.log.length ? R.log[R.log.length - 1].id : null;
+  const feedIsNew = S.feedKey !== lastLogId;
+  S.feedKey = lastLogId;
+  const feed = log.map((l, i) => `<li class="${feedIsNew && i === log.length - 1 ? 'fnew' : ''}">${esc(l.text)}</li>`).join('');
   return `
   <div class="console">
-    <div class="console-main">
+    <div class="console-main${myTurn ? ' is-my-turn' : ''}">
       <div class="deck-wrap">
         <div class="deck-pile ${g.deckCount ? '' : 'empty'}" title="deck"><i></i><i></i><i>${g.deckCount ? '✦' : '∅'}</i></div>
         <div class="deck-meta"><b>${g.deckCount}</b>cards in deck</div>
@@ -335,24 +398,39 @@ function consoleHTML(R, g) {
 function renderRoom() {
   const R = S.room; if (!R) return;
   const v = $('#view-room');
+  const prev = S.gsnap;
   let body = '';
-  if (R.status === 'waiting') body = waitingHTML(R);
-  else if (R.game) body = gameTopHTML(R, R.game) + `<div class="board">${R.players.map(p => playerColHTML(R, p, R.game)).join('')}</div>` + consoleHTML(R, R.game);
+  if (R.status === 'waiting') {
+    body = waitingHTML(R);
+    S.gsnap = null;
+  } else if (R.game) {
+    const g = R.game;
+    const curPlayers = {};
+    for (const p of R.players) curPlayers[p.id] = { status: p.status, score: p.score, nc: (p.cards || []).length, nm: (p.mods || []).length, flip7: !!p.flip7 };
+    const cur = { round: g.round, lc: lastCardKey(g), players: curPlayers };
+    const roundPop = !prev || prev.round !== g.round;
+    body = gameTopHTML(R, g, roundPop)
+      + `<div class="board">${R.players.map(p => playerColHTML(R, p, g, prev)).join('')}</div>`
+      + consoleHTML(R, g, prev);
+    S.gsnap = cur;
+  }
   v.innerHTML = topHTML(R) + body;
   renderModal();
 }
 
 function renderModal() {
   const root = $('#modal-root');
-  if (S.rulesOpen) { root.innerHTML = rulesModalHTML(); return; }
+  let key = '', html = '';
   const R = S.room;
-  if (S.view !== 'room' || !R || !R.game) { root.innerHTML = ''; return; }
-  const g = R.game;
-  // Choose-target prompt as a modal too (for mobile visibility, but inline buttons already shown)
-  if (g.awaiting && g.awaiting.type === 'choose' && g.awaiting.pid === R.you && g.phase === 'turn') {
+  if (S.rulesOpen) {
+    key = 'rules'; html = rulesModalHTML();
+  } else if (S.view === 'room' && R && R.game) {
+    const g = R.game;
     const nameOf = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
-    const a = g.awaiting;
-    root.innerHTML = `
+    if (g.awaiting && g.awaiting.type === 'choose' && g.awaiting.pid === R.you && g.phase === 'turn') {
+      const a = g.awaiting;
+      key = `choose|${g.round}|${a.action}|${a.pid}|${a.eligible.join(',')}`;
+      html = `
       <div class="overlay" data-act="noop">
         <div class="modal">
           <h3>${a.action === 'freeze' ? '❄️ Freeze someone' : '⚡ Flip Three someone'}</h3>
@@ -362,40 +440,41 @@ function renderModal() {
           </div>
         </div>
       </div>`;
-    return;
-  }
-  if (g.phase === 'roundEnd' || g.phase === 'ended') {
-    const sum = g.roundSummary; if (!sum) { root.innerHTML = ''; return; }
-    const ended = g.phase === 'ended';
-    const rows = sum.rows.map((r) => {
-      const leader = ended ? (r.pid === g.winnerId) : false;
-      return `<div class="score-row ${leader ? 'leader' : ''}">
-        <span class="s-name">${leader ? '🏆 ' : ''}${esc(r.name)}${r.pid === R.you ? ' <span class="p-tag you">you</span>' : ''}${r.flip7 ? ' <span class="st flip7">Flip 7 +15</span>' : ''}${r.status === 'busted' ? ' <span class="st bust">bust</span>' : ''}</span>
+    } else if ((g.phase === 'roundEnd' || g.phase === 'ended') && g.roundSummary) {
+      const sum = g.roundSummary; const ended = g.phase === 'ended';
+      key = ended
+        ? `ended|${sum.round}|${g.winnerId}|${sum.rows.map(r => r.total).join(',')}`
+        : `round|${sum.round}|${sum.rows.map(r => r.total).join(',')}`;
+      const rows = sum.rows.map((r, i) => {
+        const leader = ended ? (r.pid === g.winnerId) : false;
+        return `<div class="score-row ${leader ? 'leader' : ''}" style="--i:${i}">
+        <span class="s-name">${leader ? '<span class="win-star">★</span> ' : ''}${esc(r.name)}${r.pid === R.you ? ' <span class="p-tag you">you</span>' : ''}${r.flip7 ? ' <span class="st flip7">Flip 7 +15</span>' : ''}${r.status === 'busted' ? ' <span class="st bust">bust</span>' : ''}</span>
         <span class="s-round">${r.roundScore > 0 ? '+' + r.roundScore : '0'}</span>
         <span class="s-total">${r.total}</span>
       </div>`;
-    }).join('');
-    const me = R.players.find(p => p.id === R.you) || {};
-    let banner = '';
-    if (ended) {
-      const w = sum.rows.find(r => r.pid === g.winnerId) || {};
-      banner = `<div class="summary-banner win">🏆 ${esc(w.name)} wins with ${w.total} points!</div>`;
-    } else if (sum.flip7Pid) {
-      const fw = sum.rows.find(r => r.pid === sum.flip7Pid) || {};
-      banner = `<div class="summary-banner">🎉 ${esc(fw.name)} flipped 7 — +15 bonus, round over for everyone!</div>`;
-    } else if (sum.tiebreak) {
-      banner = `<div class="summary-banner">⚖️ Tied at the top — another round decides it.</div>`;
-    }
-    let foot = '';
-    if (ended) {
-      foot = me.isHost
-        ? `<button class="btn gold" data-act="restart">Play again</button><span class="cd-note">You're the host — start a rematch when ready.</span>`
-        : `<span class="cd-note">Waiting for the host to start a rematch…</span><button class="btn ghost small" data-act="leave">Leave room</button>`;
-    } else {
-      foot = `<span class="cd-note">Next round starts in <b id="cd-next">…</b></span>`;
-    }
-    root.innerHTML = `
+      }).join('');
+      const me = R.players.find(p => p.id === R.you) || {};
+      let banner = '';
+      if (ended) {
+        const w = sum.rows.find(r => r.pid === g.winnerId) || {};
+        banner = `<div class="summary-banner win"><span class="win-star">★</span> ${esc(w.name)} wins with ${w.total} points!</div>`;
+      } else if (sum.flip7Pid) {
+        const fw = sum.rows.find(r => r.pid === sum.flip7Pid) || {};
+        banner = `<div class="summary-banner">🎉 ${esc(fw.name)} flipped 7 — +15 bonus, round over for everyone!</div>`;
+      } else if (sum.tiebreak) {
+        banner = `<div class="summary-banner">⚖️ Tied at the top — another round decides it.</div>`;
+      }
+      let foot = '';
+      if (ended) {
+        foot = me.isHost
+          ? `<button class="btn gold" data-act="restart">Start rematch</button><span class="cd-note">Everyone in the room is carried into the rematch.</span>`
+          : `<span class="cd-note">Waiting for the host to start a rematch…</span><button class="btn ghost small" data-act="leave">Leave room</button>`;
+      } else {
+        foot = `<span class="cd-note">Next round starts in <b id="cd-next">…</b></span>`;
+      }
+      html = `
       <div class="overlay">
+        ${ended ? confettiHTML(64) : ''}
         <div class="modal wide">
           <div class="eyebrow" style="margin-bottom:6px">${ended ? 'Game over' : 'Round ' + sum.round + ' complete'}</div>
           <h3>${ended ? 'We have a winner' : 'Scores are in'}</h3>
@@ -406,9 +485,11 @@ function renderModal() {
           <div class="modal-foot">${foot}</div>
         </div>
       </div>`;
-    return;
+    }
   }
-  root.innerHTML = '';
+  if (key === S.modalKey) return;
+  S.modalKey = key;
+  root.innerHTML = html;
 }
 
 function rulesModalHTML() {

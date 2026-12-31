@@ -453,9 +453,11 @@ function onMessage(conn, m) {
     if (m.pid && r.players[m.pid]) {
       // resume existing seat
       const p = r.players[m.pid];
+      const wasAway = !p.connected;
       if (p.conn && p.conn.ws && p.conn.ws !== conn.ws) { try { p.conn.ws.close(); } catch (e) {} }
       p.conn = conn; p.connected = true; p.disconnectAt = null;
       conn.roomId = r.id; conn.pid = m.pid;
+      if (wasAway) log(r, `${p.name} is back`);
       sync(r);
       return;
     }
@@ -598,7 +600,7 @@ function joinRoom(room, conn, name) {
   }
   room.players[pid] = { id: pid, name: finalName, connected: true, ready: false, score: 0, conn, isBot: false };
   room.seats.push(pid);
-  if (!room.hostId) room.hostId = pid;
+  if (!room.hostId) { room.hostId = pid; room.players[pid].ready = true; }
   conn.roomId = room.id; conn.pid = pid; conn.name = finalName;
   log(room, `${finalName} joined the room`);
   sendConn(conn, { t: 'joined', roomId: room.id, pid });
@@ -631,7 +633,7 @@ function leaveRoom(room, conn, explicit) {
   if (p.conn) { p.conn.roomId = null; p.conn.pid = null; }
   p.conn = null;
   conn.roomId = null; conn.pid = null;
-  log(room, `${p.name} left`);
+  log(room, explicit ? `${p.name} left` : `${p.name} dropped — seat held for reconnect`);
   if (room.status === 'waiting') scheduleWaitingSweep(room);
   sync(room);
 }

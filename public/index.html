@@ -5,21 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
 <title>Society Games — party games with friends</title>
 <meta name="description" content="Play Flip 7 and other party games with friends. No sign-up — pick a name, join a room or hit Quick Play."/>
-<meta name="theme-color" content="#0d1220"/>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta name="theme-color" content="#0a0f1c"/>
 <link rel="stylesheet" href="/styles.css"/>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23101626'/%3E%3Ctext x='32' y='45' font-size='38' text-anchor='middle' fill='%23ffc857'%3E%E2%9C%BA%3C/text%3E%3C/svg%3E"/>
 </head>
 <body>
-<div class="bg-glow" aria-hidden="true"></div>
+<div class="bg-scene" aria-hidden="true">
+  <div class="orb orb-1"></div>
+  <div class="orb orb-2"></div>
+  <div class="orb orb-3"></div>
+  <div class="bg-grid"></div>
+  <div class="bg-noise"></div>
+</div>
 
 <header class="site-head">
   <button class="logo" id="logo-btn" data-act="home" aria-label="Society Games — back to lobby">
     <span class="logo-mark">✺</span><span class="logo-text">Society<span class="logo-sub">Games</span></span>
   </button>
   <div class="head-right">
+    <span class="live-pip" title="Servers online"><i></i> live</span>
     <button class="btn ghost small" data-act="rules">How to play</button>
   </div>
 </header>

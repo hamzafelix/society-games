@@ -20,6 +20,7 @@ Press-your-luck card game for 2–8 players, first to **200 points** wins.
 - **Live table** — real-time board over WebSocket: every player's cards, running totals, deck count, drawn card, event feed
 - **Refresh-safe** — seats are kept through a browser refresh (20s reconnect grace); no account needed
 - **Built for more games** — the room/lobby layer is game-agnostic; Flip 7 lives behind one module, more games slot in next
+- **Visuals & motion** — animated aurora backdrop, floating hero card fan, gold-serif display type, deal/flip card animations, turn-glow panels, bust shake, score pops, staggered modals and end-of-game confetti; self-hosted fonts (no external font CDN)
 
 ## Run locally
 
