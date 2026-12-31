@@ -13,6 +13,15 @@ const ROUND_DELAY_MS = parseInt(process.env.ROUND_DELAY_MS || '8000', 10);
 const AUTO_START_MS = 4000;
 const BOT_DELAY_MS = parseInt(process.env.BOT_DELAY_MS || '850', 10);
 const DISCONNECT_GRACE_MS = 20000; // time to refresh/reconnect before an away player is auto-played
+/* dramatic pauses so everyone can watch the FX (scaled to ~0 in tests) */
+const PAUSE_SCALE = parseFloat(process.env.PAUSE_SCALE || '1');
+const HOLD = (ms) => Math.max(5, Math.round(ms * PAUSE_SCALE));
+const BUST_HOLD_MS = HOLD(1700);
+const FLIP3_HOLD_MS = HOLD(1300);
+const FLIP_STEP_MS = HOLD(620);
+const SECOND_HOLD_MS = HOLD(950);
+const FLIP7_HOLD_MS = HOLD(1800);
+const ACTION_HOLD_MS = HOLD(600);
 
 /* ---------------------------------- static ---------------------------------- */
 const MIME = {
@@ -91,6 +100,7 @@ function delRoom(room) {
   clearTimeout(room.timers && room.timers.waitSweep);
   clearTimeout(room.botTimer);
   if (room.game && room.game.timer) clearTimeout(room.game.timer);
+  if (room.game && room.game.pauseTimer) clearTimeout(room.game.pauseTimer);
   for (const pid of room.seats) {
     const p = room.players[pid];
     if (p && p.conn) { p.conn.roomId = null; p.conn.pid = null; }
@@ -141,6 +151,7 @@ function stateFor(room, you) {
         deckCount: g.deck.length, discardCount: g.discard.length,
         roundSummary: g.roundSummary, winnerId: g.winnerId || null, nextRoundAt: g.nextRoundAt || null,
         lastCard: g.lastCard || null, tiebreak: !!g.tiebreak,
+        fx: g.fx || null, pausing: !!g.pausing,
       } : null,
       log: room.log.slice(-40),
     },
@@ -175,6 +186,7 @@ function buildDeck() {
 
 function newGame(room) {
   if (room.game && room.game.timer) clearTimeout(room.game.timer);
+  if (room.game && room.game.pauseTimer) clearTimeout(room.game.pauseTimer);
   clearTimeout(room.timers.autoStart);
   clearTimeout(room.botTimer);
   room.botKey = '';
@@ -186,6 +198,7 @@ function newGame(room) {
     pstate: {}, deck: [], discard: [], stack: [], turnPid: null, awaiting: null,
     pendingAdvance: false, roundSummary: null, winnerId: null, nextRoundAt: null, lastCard: null,
     tiebreak: false, timer: null, startedAt: Date.now(),
+    fx: null, fxSeq: 0, pausing: false, pauseTimer: null,
   };
   log(room, '🎲 New game started — first to 200 wins!');
   startNextRound(room);
@@ -202,6 +215,8 @@ function startNextRound(room) {
   if (g.round > 1) g.dealerIdx = (g.dealerIdx + 1) % n;
   room.botKey = '';
   g.phase = 'deal';
+  g.pausing = false; if (g.pauseTimer) { clearTimeout(g.pauseTimer); g.pauseTimer = null; }
+  g.fx = null;
   resetPstate(room);
   g.deck = shuffle(buildDeck()); g.discard = []; g.stack = []; g.awaiting = null;
   g.pendingAdvance = false; g.roundSummary = null; g.nextRoundAt = null; g.lastCard = null;
@@ -236,6 +251,34 @@ function drawFor(room, pid, ctx) {
   applyCard(room, pid, card, ctx);
 }
 
+function emitFx(room, fx) {
+  const g = room.game; if (!g) return;
+  g.fxSeq = (g.fxSeq || 0) + 1;
+  g.fx = { ...fx, seq: g.fxSeq, ts: Date.now() };
+}
+function pauseDrain(room, ms) {
+  const g = room.game; if (!g) return;
+  g.pausing = true;
+  clearTimeout(g.pauseTimer);
+  g.pauseTimer = setTimeout(() => {
+    if (room.deleted || room.game !== g) return;
+    g.pausing = false; g.pauseTimer = null;
+    drain(room);
+    sync(room);
+  }, ms);
+}
+function holdEndRound(room, flip7Pid, ms) {
+  const g = room.game; if (!g) return;
+  g.pausing = true;
+  clearTimeout(g.pauseTimer);
+  g.pauseTimer = setTimeout(() => {
+    if (room.deleted || room.game !== g) return;
+    g.pausing = false; g.pauseTimer = null;
+    endRound(room, flip7Pid);
+    sync(room);
+  }, ms);
+}
+
 function applyCard(room, pid, card, ctx) {
   const g = room.game; const ps = g.pstate[pid]; const name = room.players[pid].name;
   g.lastCard = { pid, card, ts: Date.now() };
@@ -244,9 +287,13 @@ function applyCard(room, pid, card, ctx) {
       if (ps.second > 0) {
         ps.second -= 1; g.discard.push(card);
         log(room, `🛡️ ${name} drew ${card.v} — Second Chance saves them!`, card);
+        emitFx(room, { type: 'second', pid });
+        pauseDrain(room, SECOND_HOLD_MS);
       } else {
         ps.status = 'busted'; g.discard.push(card);
         log(room, `💥 ${name} drew ${card.v} — BUST!`, card);
+        emitFx(room, { type: 'bust', pid, card: card.v });
+        pauseDrain(room, BUST_HOLD_MS);
       }
       return;
     }
@@ -255,7 +302,8 @@ function applyCard(room, pid, card, ctx) {
     if (ps.cards.length >= 7) {
       ps.flip7 = true;
       log(room, `🎉 ${name} FLIPPED 7! Round ends — +15 bonus`, card);
-      endRound(room, pid);
+      emitFx(room, { type: 'flip7', pid });
+      holdEndRound(room, pid, FLIP7_HOLD_MS);
     }
     return;
   }
@@ -268,13 +316,19 @@ function applyCard(room, pid, card, ctx) {
   g.discard.push(card);
   if (card.a === 'second') {
     if (ps.second > 0) log(room, `${name} drew Second Chance — already has one, discarded`, card);
-    else { ps.second = 1; log(room, `🛡️ ${name} drew Second Chance`, card); }
+    else {
+      ps.second = 1; log(room, `🛡️ ${name} drew Second Chance`, card);
+      emitFx(room, { type: 'action', action: 'second', pid });
+      pauseDrain(room, ACTION_HOLD_MS);
+    }
     return;
   }
   log(room, `${name} drew ${card.a === 'freeze' ? '❄️ Freeze' : '⚡ Flip Three'}`, card);
+  emitFx(room, { type: 'action', action: card.a, pid });
   const elig = room.seats.filter(p => g.pstate[p].status === 'active');
   if (elig.length <= 1) { resolveAction(room, card.a, elig[0] || pid, pid); return; }
   g.awaiting = { pid, type: 'choose', action: card.a, eligible: elig };
+  pauseDrain(room, ACTION_HOLD_MS);
 }
 
 function resolveAction(room, action, targetPid, byPid) {
@@ -282,16 +336,21 @@ function resolveAction(room, action, targetPid, byPid) {
   if (action === 'freeze') {
     g.pstate[targetPid].status = 'frozen';
     log(room, `❄️ ${tname} is FROZEN — banks points, out of the round`);
+    emitFx(room, { type: 'freeze', by: byPid, target: targetPid });
+    pauseDrain(room, FLIP3_HOLD_MS);
   } else if (action === 'flip3') {
     log(room, `⚡ ${tname} must flip three cards!`);
     g.stack.push({ t: 'flip3', pid: targetPid, left: 3 });
+    emitFx(room, { type: 'flip3', by: byPid, target: targetPid });
+    pauseDrain(room, FLIP3_HOLD_MS);
   }
 }
 
 function drain(room) {
   const g = room.game; if (!g) return;
+  if (g.pausing) return;
   let guard = 0;
-  while (guard++ < 3000 && g.phase !== 'roundEnd' && g.phase !== 'ended' && !g.awaiting) {
+  while (guard++ < 3000 && !g.pausing && g.phase !== 'roundEnd' && g.phase !== 'ended' && !g.awaiting) {
     if (g.stack.length) {
       const f = g.stack[g.stack.length - 1];
       if (f.t === 'deal') {
@@ -309,6 +368,8 @@ function drain(room) {
         if (f.left <= 0 || ps.status !== 'active' || ps.flip7) { g.stack.pop(); continue; }
         f.left -= 1;
         drawFor(room, f.pid, 'flip3');
+        if (g.pausing) continue; // bust / flip7 / second-chance hold takes over
+        if (f.left > 0 && ps.status === 'active' && !ps.flip7) pauseDrain(room, FLIP_STEP_MS);
         continue;
       }
       g.stack.pop(); continue;
@@ -569,7 +630,8 @@ function scheduleBot(room) {
   if (room.botKey === key) return;
   room.botKey = key;
   clearTimeout(room.botTimer);
-  room.botTimer = setTimeout(() => botPlay(room), BOT_DELAY_MS + crypto.randomInt(Math.max(1, Math.min(450, BOT_DELAY_MS))));
+  const think = g.awaiting.type === 'choose' ? Math.max(BOT_DELAY_MS, 1250) : BOT_DELAY_MS;
+  room.botTimer = setTimeout(() => botPlay(room), think + crypto.randomInt(Math.max(1, Math.min(450, think))));
 }
 
 function botPlay(room) {

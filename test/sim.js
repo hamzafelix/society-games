@@ -148,7 +148,7 @@ async function runBotRoom() {
   for (const c of deck) { const k = c.kind === 'num' ? 'n' + c.v : c.kind === 'mod' ? 'm' + c.m : 'a' + c.a; counts[k] = (counts[k] || 0) + 1; }
   console.log('deck total', deck.length, 'num total', Object.entries(counts).filter(([k]) => k[0] === 'n').reduce((a, [, v]) => a + v, 0));
 
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), ROUND_DELAY_MS: '40', BOT_DELAY_MS: '12' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), ROUND_DELAY_MS: '40', BOT_DELAY_MS: '12', PAUSE_SCALE: '0.02' }, stdio: ['ignore', 'pipe', 'pipe'] });
   srv.stderr.on('data', d => console.error('[srv]', String(d).trim()));
   await waitHealth();
   console.log('server up');

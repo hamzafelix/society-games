@@ -10,6 +10,7 @@ const S = {
   connected: false,
   outbox: [], roomId: null,
   gsnap: null,      // previous game snapshot for animation diffs
+  fxSeq: null,      // last dramatic FX event played
   seatIds: null,    // previous waiting-room seat ids
   modalKey: null,   // current modal identity
   feedKey: null,    // last rendered log id
@@ -60,7 +61,7 @@ function handle(m) {
     const R = m.room;
     const changed = S.roomId !== R.id;
     S.roomId = R.id;
-    if (changed) { S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; }
+    if (changed) { S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; S.fxSeq = null; }
     const entering = S.view !== 'room';
     S.room = R;
     setSession({ roomId: R.id, pid: R.you, name: (R.players.find(p => p.id === R.you) || {}).name || S.name });
@@ -91,13 +92,14 @@ function hueForName(name) {
   return (h + 170) % 360;
 }
 const CONF_COLORS = ['#ffc857', '#7cf29c', '#9385ff', '#5ad1ff', '#ff6b6b', '#ffffff', '#ff8ad8'];
-function confettiHTML(n = 64) {
+const GOLD_COLORS = ['#ffc857', '#ffe08a', '#fff3c4', '#ffb347', '#ff8ad8', '#ffffff'];
+function confettiHTML(n = 64, colors = CONF_COLORS) {
   let out = '';
   for (let i = 0; i < n; i++) {
     const x = 2 + ((i * 37) % 96), dx = ((i * 53) % 110) - 55, d = 3.1 + ((i * 29) % 16) / 10;
     const dl = ((i * 13) % 80) / 100, r = 240 + ((i * 71) % 700);
     const w = 6 + (i % 5), h = 10 + ((i * 7) % 9);
-    out += `<i style="--x:${x}%;--dx:${dx}px;--d:${d}s;--dl:${dl}s;--r:${r}deg;--w:${w}px;--h:${h}px;--c:${CONF_COLORS[i % CONF_COLORS.length]}"></i>`;
+    out += `<i style="--x:${x}%;--dx:${dx}px;--d:${d}s;--dl:${dl}s;--r:${r}deg;--w:${w}px;--h:${h}px;--c:${colors[i % colors.length]}"></i>`;
   }
   return `<div class="confetti" aria-hidden="true">${out}</div>`;
 }
@@ -137,7 +139,7 @@ function statusBadge(p) {
 /* --------------------------------- views ----------------------------------- */
 function showLobby() {
   S.view = 'lobby'; S.room = null; S.roomId = null;
-  S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null;
+  S.gsnap = null; S.seatIds = null; S.modalKey = null; S.feedKey = null; S.fxSeq = null;
   $('#view-room').hidden = true; $('#view-room').style.display = 'none';
   $('#view-lobby').hidden = false; $('#view-lobby').style.display = '';
   history.replaceState(null, '', location.pathname);
@@ -389,6 +391,9 @@ function consoleMainHTML(R, g, prev) {
     } else {
       action = `<div class="waiting-turn"><span class="dots"><i></i><i></i><i></i></span> <span><b style="color:var(--ink)">${esc(nameOf(a.pid))}</b> is choosing a target${a.action === 'freeze' ? ' to Freeze ❄️' : ' to Flip Three ⚡'}…</span></div>`;
     }
+  } else if (g.pausing) {
+    const line = { bust: '💥 BUST — ouch…', freeze: '❄️ FROZEN!', flip3: '⚡ Flipping three…', second: '🛡️ Second Chance!', flip7: '🎉 FLIP 7!', action: '🎴 Action card!' }[g.fx && g.fx.type] || 'Hold on…';
+    action = `<div class="waiting-turn"><span class="dots"><i></i><i></i><i></i></span> <span><b style="color:var(--ink)">${line}</b></span></div>`;
   } else {
     action = '<div class="prompt">Dealing…</div>';
   }
@@ -441,6 +446,99 @@ function renderRoom() {
   }
   v.innerHTML = topHTML(R) + body;
   renderModal();
+  const fx = R.game && R.game.fx;
+  if (fx && fx.type) {
+    if (S.fxSeq === null) S.fxSeq = fx.seq;                 // don't replay old FX on load/resume
+    else if (fx.seq !== S.fxSeq) { S.fxSeq = fx.seq; playFx(fx, R); }
+  }
+}
+
+/* ------------------------------ dramatic FX -------------------------------- */
+const FX_CLEAR = () => { const l = document.getElementById('fx-layer'); if (l) l.innerHTML = ''; };
+function playFx(fx, R) {
+  const layer = document.getElementById('fx-layer') || (() => { const l = document.createElement('div'); l.id = 'fx-layer'; document.body.appendChild(l); return l; })();
+  const idx = R.players.findIndex(p => p.id === (fx.target || fx.pid));
+  const el = idx >= 0 ? document.querySelectorAll('.board .pcol')[idx] : null;
+  const r = el ? el.getBoundingClientRect() : { left: innerWidth / 2, top: innerHeight * 0.35, width: 0, height: 0, bottom: innerHeight * 0.5, right: innerWidth / 2 };
+  const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
+  const bx = Math.min(Math.max(cx, 155), Math.max(155, innerWidth - 155));
+  const name = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
+  const felt = document.querySelector('.felt');
+  const token = (S.fxToken = (S.fxToken || 0) + 1);
+  const clearIn = (ms) => setTimeout(() => { if (S.fxToken === token) FX_CLEAR(); }, ms);
+  const flashMat = (cls, ms) => { if (el) { el.classList.add(cls); setTimeout(() => el.classList.remove(cls), ms); } };
+  const stampShake = () => { if (felt) { felt.classList.remove('fx-shake'); void felt.offsetWidth; felt.classList.add('fx-shake'); setTimeout(() => felt.classList.remove('fx-shake'), 620); } };
+  if (fx.type === 'bust') {
+    const debris = Array.from({ length: 18 }, (_, i) => {
+      const a = (i / 18) * Math.PI * 2 + (i % 3) * 0.18, d = 100 + ((i * 37) % 110);
+      return `<i style="--dx:${Math.round(Math.cos(a) * d)}px;--dy:${Math.round(Math.sin(a) * d)}px;--r:${(i * 73) % 360}deg;--c:${['#ffd166', '#ff8a3d', '#ff5b2e', '#ffe9a8'][i % 4]}"></i>`;
+    }).join('');
+    layer.innerHTML = `<div class="fx fx-bust">
+      <div class="fx-burst" style="--x:${cx}px;--y:${cy}px"></div>
+      <div class="fx-debris" style="--x:${cx}px;--y:${cy}px">${debris}</div>
+      <div class="fx-stamp" style="--x:${cx}px;--y:${cy - 34}px">BUST<span>!</span></div>
+      <div class="fx-tomb" style="--x:${cx}px;--y:${Math.round(r.bottom - 4)}px">
+        <div class="stone"><b>RIP</b><span>${esc(name(fx.pid))}</span></div><i class="mound"></i>
+      </div>
+    </div>`;
+    stampShake();
+    clearIn(1850);
+    return;
+  }
+  if (fx.type === 'freeze') {
+    const flakes = Array.from({ length: 11 }, (_, i) => {
+      const a = (i / 11) * Math.PI * 2, d = 74 + ((i * 29) % 70);
+      return `<span class="fx-flake" style="--dx:${Math.round(Math.cos(a) * d)}px;--dy:${Math.round(Math.sin(a) * d)}px;--r:${i * 42}deg;--dl:${(i % 4) * 45}ms">${iconSVG('freeze')}</span>`;
+    }).join('');
+    layer.innerHTML = `<div class="fx fx-freeze">
+      <div class="fx-ring" style="--x:${cx}px;--y:${cy}px"></div>
+      <div class="fx-flakes" style="--x:${cx}px;--y:${cy}px">${flakes}</div>
+      <div class="fx-banner ice" style="--x:${bx}px;--y:${Math.max(cy - 130, 46)}px"><span class="fx-ic">${iconSVG('freeze')}</span> FROZEN!</div>
+    </div>`;
+    flashMat('fx-iced', 1500);
+    clearIn(1600);
+    return;
+  }
+  if (fx.type === 'flip3') {
+    const bolts = [0, 1, 2].map((i) => `<span class="fx-bolt" style="top:${12 + i * 18}%;left:${10 + i * 26}%;--dl:${i * 90}ms;--rot:${i % 2 ? 14 : -12}deg">${iconSVG('flip3')}</span>`).join('');
+    layer.innerHTML = `<div class="fx fx-flip3">
+      <div class="fx-flash"></div>
+      <div class="fx-bolts">${bolts}</div>
+      <div class="fx-ring violet" style="--x:${cx}px;--y:${cy}px"></div>
+      <div class="fx-banner violet" style="--x:${bx}px;--y:${Math.max(cy - 130, 46)}px"><span class="fx-ic">${iconSVG('flip3')}</span> FLIP THREE!</div>
+    </div>`;
+    flashMat('fx-zap', 1400);
+    clearIn(1450);
+    return;
+  }
+  if (fx.type === 'second') {
+    layer.innerHTML = `<div class="fx fx-second">
+      <div class="fx-ring teal" style="--x:${cx}px;--y:${cy}px"></div>
+      <div class="fx-shield" style="--x:${cx}px;--y:${cy}px">${iconSVG('second')}</div>
+      <div class="fx-banner teal" style="--x:${bx}px;--y:${Math.max(cy - 125, 46)}px">SECOND CHANCE!</div>
+    </div>`;
+    flashMat('fx-shielded', 1200);
+    clearIn(1250);
+    return;
+  }
+  if (fx.type === 'flip7') {
+    layer.innerHTML = `<div class="fx fx-flip7">
+      ${confettiHTML(44, GOLD_COLORS)}
+      <div class="fx-rays" style="--x:${cx}px;--y:${cy}px"></div>
+      <div class="fx-banner gold" style="--x:${bx}px;--y:${Math.max(cy - 100, 60)}px"><span class="fx-ic">${iconSVG('flip3')}</span> FLIP 7! <b>+15</b></div>
+    </div>`;
+    flashMat('fx-iced', 400);
+    clearIn(2200);
+    return;
+  }
+  if (fx.type === 'action') {
+    const label = fx.action === 'freeze' ? 'FREEZE' : fx.action === 'flip3' ? 'FLIP THREE' : 'SECOND CHANCE';
+    const cls = fx.action === 'freeze' ? 'ice' : fx.action === 'flip3' ? 'violet' : 'teal';
+    layer.innerHTML = `<div class="fx fx-action">
+      <div class="fx-banner top ${cls}"><span class="fx-ic">${iconSVG(fx.action === 'second' ? 'second' : fx.action)}</span> ${esc(name(fx.pid))} plays ${label}!</div>
+    </div>`;
+    clearIn(1100);
+  }
 }
 
 function renderModal() {
