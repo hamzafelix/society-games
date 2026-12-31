@@ -25,6 +25,8 @@ function connect() {
     const ses = getSession();
     if (ses && ses.roomId && ses.pid) send({ t: 'resume', roomId: ses.roomId, pid: ses.pid, name: S.name || ses.name || 'Player' });
     else send({ t: 'lobby' });
+    // flush anything clicked while the socket was still connecting
+    if (S.outbox && S.outbox.length) { const q = S.outbox.splice(0); for (const o of q) send(o); }
   };
   ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } handle(m); };
   ws.onclose = () => {
@@ -34,7 +36,10 @@ function connect() {
   };
   ws.onerror = () => {};
 }
-function send(o) { try { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(o)); } catch (e) {} }
+function send(o) {
+  if (S.ws && S.ws.readyState === 1) { try { S.ws.send(JSON.stringify(o)); } catch (e) {} return; }
+  S.outbox = S.outbox || []; if (S.outbox.length < 20) S.outbox.push(o);
+}
 
 function handle(m) {
   if (!m || typeof m.t !== 'string') return;
