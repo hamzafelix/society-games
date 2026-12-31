@@ -1,0 +1,520 @@
+'use strict';
+/* ========================= Society Games client ========================= */
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const S = {
+  ws: null, name: localStorage.getItem('sg_name') || '',
+  lobby: [], room: null, view: 'lobby', rulesOpen: false,
+  preRoom: (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 4),
+  connected: false,
+};
+
+/* ------------------------------- session stg ------------------------------- */
+function getSession() { try { return JSON.parse(sessionStorage.getItem('sg_session') || 'null'); } catch { return null; } }
+function setSession(o) { try { if (!o) sessionStorage.removeItem('sg_session'); else sessionStorage.setItem('sg_session', JSON.stringify(o)); } catch {} }
+
+/* --------------------------------- socket ---------------------------------- */
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  let ws;
+  try { ws = new WebSocket(`${proto}://${location.host}`); } catch (e) { setTimeout(connect, 1500); return; }
+  S.ws = ws;
+  ws.onopen = () => {
+    S.connected = true;
+    const ses = getSession();
+    if (ses && ses.roomId && ses.pid) send({ t: 'resume', roomId: ses.roomId, pid: ses.pid, name: S.name || ses.name || 'Player' });
+    else send({ t: 'lobby' });
+  };
+  ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } handle(m); };
+  ws.onclose = () => {
+    if (S.connected) toast('Connection lost — reconnecting…');
+    S.connected = false;
+    setTimeout(connect, 1400);
+  };
+  ws.onerror = () => {};
+}
+function send(o) { try { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(o)); } catch (e) {} }
+
+function handle(m) {
+  if (!m || typeof m.t !== 'string') return;
+  if (m.t === 'lobby') { S.lobby = m.rooms || []; if (S.view === 'lobby') renderRooms(); return; }
+  if (m.t === 'joined') { setSession({ roomId: m.roomId, pid: m.pid, name: S.name }); return; }
+  if (m.t === 'error') {
+    toast(m.message || 'Something went wrong');
+    if (m.message === 'Room not found.') { setSession(null); showLobby(); return; }
+    return;
+  }
+  if (m.t === 'roomstate') {
+    const R = m.room;
+    S.room = R;
+    setSession({ roomId: R.id, pid: R.you, name: (R.players.find(p => p.id === R.you) || {}).name || S.name });
+    if (S.view !== 'room') { S.view = 'room'; history.replaceState(null, '', '?room=' + R.id); }
+    $('#view-lobby').hidden = true;
+    $('#view-room').hidden = false;
+    $('#view-room').style.display = '';
+    $('#view-lobby').style.display = 'none';
+    renderRoom();
+    return;
+  }
+}
+
+/* ---------------------------------- toast ---------------------------------- */
+function toast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast'; t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => { t.style.opacity = '0'; t.style.transform = 'translateY(6px)'; }, 2400);
+  setTimeout(() => t.remove(), 2800);
+}
+
+/* --------------------------------- helpers --------------------------------- */
+function ensureName() {
+  if (S.name && S.name.trim()) return true;
+  toast('Pick a name first');
+  const inp = $('#name-input'); if (inp) { inp.focus(); inp.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  return false;
+}
+function hueFor(v) { return (v * 27 + 215) % 360; }
+function numCard(v, cls = '') { return `<span class="card num ${cls}" data-v="${v}" style="--h:${hueFor(v)}"><span class="cv">${v}</span></span>`; }
+function modCard(m, cls = '') { return `<span class="card mod ${cls}">${m === 'x2' ? '×2' : esc(m)}</span>`; }
+function cardHTML(c, cls = '') {
+  if (c.kind === 'num') return numCard(c.v, cls);
+  if (c.kind === 'mod') return modCard(c.m, cls);
+  const icon = c.a === 'freeze' ? '❄' : c.a === 'flip3' ? '⚡' : '🛡';
+  return `<span class="card act ${c.a} ${cls}">${icon}</span>`;
+}
+function statusBadge(p) {
+  if (p.status === 'stayed') return '<span class="st banked">banked ✓</span>';
+  if (p.status === 'busted') return '<span class="st bust">bust 💥</span>';
+  if (p.status === 'frozen') return '<span class="st frozen">frozen ❄️</span>';
+  return '';
+}
+
+/* --------------------------------- views ----------------------------------- */
+function showLobby() {
+  S.view = 'lobby'; S.room = null;
+  $('#view-room').hidden = true; $('#view-room').style.display = 'none';
+  $('#view-lobby').hidden = false; $('#view-lobby').style.display = '';
+  history.replaceState(null, '', location.pathname);
+  renderLobby();
+  renderModal();
+  send({ t: 'lobby' });
+}
+
+function renderLobby() {
+  const v = $('#view-lobby');
+  const pre = S.preRoom;
+  v.innerHTML = `
+  <section class="hero">
+    <div class="hero-copy">
+    <p class="eyebrow">Party games · no sign-up</p>
+    <h1>Pull up a chair.<br/><em>Bring your people.</em></h1>
+    <p class="lead">Social party games in your browser. No accounts, no downloads — type a name, create a room or jump into Quick Play, then share the invite link with the crew.</p>
+    <div class="play-box">
+      <input class="input name-input" id="name-input" maxlength="16" autocomplete="off" placeholder="Your name" value="${esc(S.name)}" aria-label="Your name"/>
+      ${pre && !getSession() ? `<span class="wait-hint" style="padding:6px 12px">Invited to room <span class="code-chip">${esc(pre)}</span></span>` : ''}
+    </div>
+    <div class="actions-row">
+      <button class="btn gold big" data-act="quick">⚡ Quick Play</button>
+      <input class="input room-name-input" id="room-name-input" maxlength="28" autocomplete="off" placeholder="Room name (optional)" aria-label="Room name"/>
+      <button class="btn ghost big" data-act="create">＋ Create room</button>
+    </div>
+    <div class="actions-row" style="margin-top:10px">
+      <span class="divider-text">Have a code?</span>
+      <input class="input code" id="join-code" maxlength="4" autocomplete="off" placeholder="CODE" value="${esc(pre)}" aria-label="Room code"/>
+      <button class="btn violet" data-act="join">Join room</button>
+    </div>
+    </div>
+    <div class="hero-art" aria-hidden="true">
+      <div class="art-card a1" style="--h:${hueFor(3)}">3</div>
+      <div class="art-card a2" style="--h:${hueFor(7)}">7</div>
+      <div class="art-card a3 mod">×2</div>
+      <div class="art-chip">Flip 7 <b>+15</b></div>
+    </div>
+  </section>
+
+  <div class="section-head"><h2>Games</h2><span class="rule"></span><span class="count">1 live · more on the way</span></div>
+  <div class="catalog">
+    <div class="game-card live">
+      <span class="g-tag">● Live now</span>
+      <h3>Flip 7</h3>
+      <p>Press your luck. Flip cards, dodge duplicate numbers, chase the +15 Flip 7 bonus. Stay or push it — first to 200 wins.</p>
+      <div class="g-bottom">
+        <div class="stack-cards"><span class="mini-card">7</span><span class="mini-card">×2</span><span class="mini-card">❄</span></div>
+        <button class="btn gold small" data-act="quick">Play now</button>
+      </div>
+    </div>
+    <div class="game-card soon">
+      <span class="g-tag">◌ Coming soon</span>
+      <h3>Next game slot</h3>
+      <p>The lobby, rooms and invites are built to plug in new games. More party games are landing here soon.</p>
+      <div class="g-bottom"><div class="stack-cards"><span class="mini-card">?</span><span class="mini-card">?</span><span class="mini-card">?</span></div></div>
+    </div>
+    <div class="game-card soon">
+      <span class="g-tag">◌ Coming soon</span>
+      <h3>Your call</h3>
+      <p>Something for the whole room: bluffing, guessing, laughing at each other. Got a suggestion? Tell the host.</p>
+      <div class="g-bottom"><div class="stack-cards"><span class="mini-card">★</span><span class="mini-card">★</span><span class="mini-card">★</span></div></div>
+    </div>
+  </div>
+
+  <div class="section-head"><h2>Live rooms</h2><span class="rule"></span><span class="count" id="rooms-count"></span></div>
+  <div class="rooms" id="room-list"></div>
+
+  <div class="section-head"><h2>How it works</h2><span class="rule"></span></div>
+  <div class="how-grid">
+    <div class="how-step"><span class="n">01</span><b>Pick a name</b><span>No sign-up, no email. Just what people call you at the table.</span></div>
+    <div class="how-step"><span class="n">02</span><b>Room or Quick Play</b><span>Create a room and share the 4-letter code / link — or let Quick Play match you.</span></div>
+    <div class="how-step"><span class="n">03</span><b>Play live</b><span>Everyone sees the same table in real time. Refresh and you're back in your seat.</span></div>
+  </div>
+  <div class="tiny-foot">Society Games · no accounts · share the link, that's it</div>`;
+  renderRooms();
+}
+
+function renderRooms() {
+  const wrap = $('#room-list'); if (!wrap) return;
+  const count = $('#rooms-count');
+  const rooms = S.lobby || [];
+  if (count) count.textContent = rooms.length ? `${rooms.length} open` : '';
+  if (!rooms.length) {
+    wrap.innerHTML = '<div class="empty-note">No live rooms yet — hit <b>Quick Play</b> or create a room and share the code.</div>';
+    return;
+  }
+  wrap.innerHTML = rooms.map((r) => `
+    <div class="room-row">
+      <div class="r-icon">${r.quick ? '⚡' : '🎲'}</div>
+      <div class="r-main">
+        <div class="r-name">${esc(r.name)} ${r.quick ? '<span class="pill">quick play</span>' : ''}</div>
+        <div class="r-meta"><span>${r.players}/${r.max} players</span><span>host ${esc(r.host)}</span>${r.round ? `<span>round ${r.round}</span>` : ''}<span class="pill ${esc(r.status)}">${esc(r.status)}</span></div>
+      </div>
+      <button class="btn ${r.status === 'waiting' && r.players < r.max ? 'gold' : 'ghost'} small" data-act="join" data-room="${esc(r.id)}" ${r.status !== 'waiting' || r.players >= r.max ? 'disabled' : ''}>${r.status === 'waiting' ? 'Join' : 'In progress'}</button>
+    </div>`).join('');
+}
+
+/* --------------------------------- room UI --------------------------------- */
+function topHTML(R) {
+  const link = location.origin + '/?room=' + R.id;
+  return `
+  <div class="room-top">
+    <div>
+      <h2>${esc(R.name)}</h2>
+      <div class="room-meta">
+        <span class="code-chip">${esc(R.id)}</span>
+        <button class="link-btn" data-act="copy-link" data-link="${esc(link)}">copy invite link</button>
+        <span>${R.players.length}/${R.maxPlayers} players</span>
+        ${R.quick ? '<span>⚡ quick play</span>' : ''}
+      </div>
+    </div>
+    <button class="btn ghost small" data-act="leave">Leave room</button>
+  </div>`;
+}
+
+function waitingHTML(R) {
+  const me = R.players.find(p => p.id === R.you) || { ready: false, isHost: false };
+  const host = R.players.find(p => p.isHost);
+  const seats = R.players.map((p) => `
+    <div class="seat ${p.id === R.you ? 'you' : ''}">
+      <span class="avatar">${esc((p.name || '?').slice(0, 1).toUpperCase())}</span>
+      <div style="min-width:0">
+        <div class="sname">${esc(p.name)}</div>
+        <div class="stags">
+          ${p.isHost ? '<span class="tag host">host</span>' : ''}
+          ${p.id === R.you ? '<span class="tag you">you</span>' : ''}
+          ${!p.connected ? '<span class="tag off">away…</span>' : p.ready ? '<span class="tag ready">ready</span>' : '<span class="tag off">not ready</span>'}
+        </div>
+      </div>
+    </div>`).join('');
+  return `
+  <div class="waiting-wrap">
+    <div class="wait-hint">
+      <div>${me.isHost ? '<b>You host this room.</b> Start when the crew is here.' : `Waiting for <b>${esc(host ? host.name : 'the host')}</b> to start the game.`}
+      ${R.players.length < 2 ? ' Need at least 2 players.' : ''}
+      ${R.autoStartAt ? ` Auto-starting in <b id="cd-auto">…</b>` : ''}</div>
+    </div>
+    <div class="seats">${seats}${R.players.length < R.maxPlayers ? `<div class="seat" style="border-style:dashed;color:#6b7894"><span class="avatar">＋</span><span style="font-size:.82rem">invite a friend…</span></div>` : ''}</div>
+    <div class="ready-row">
+      <div class="room-fine">Share the room code <code>${esc(R.id)}</code> or the invite link — friends join with just a name.</div>
+      <div class="actions-row">
+        <button class="btn ${me.ready ? 'lime' : 'ghost'}" data-act="ready">${me.ready ? '✓ Ready' : 'I\'m ready'}</button>
+        ${me.isHost ? `<button class="btn gold" data-act="start" ${R.players.length < 2 ? 'disabled' : ''}>Start game</button>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function gameTopHTML(R, g) {
+  const names = Object.fromEntries(R.players.map(p => [p.id, p.name]));
+  return `
+  <div class="game-top">
+    <span class="round-chip">Round ${g.round}</span>
+    <span class="goal-chip">First to <b>${R.targetScore}</b> points wins</span>
+    <span class="goal-chip">Dealer: <b>${esc(names[g.dealerPid] || '—')}</b></span>
+  </div>`;
+}
+
+function playerColHTML(R, p, g) {
+  const isTurn = g.turnPid === p.id && (g.phase === 'turn');
+  const classes = ['pcol', isTurn ? 'is-turn' : '', p.id === R.you ? 'is-you' : '', p.status || '', p.connected ? '' : 'off'].join(' ');
+  const cards = (p.cards || []).map(v => numCard(v)).join('') + (p.mods || []).map(m => modCard(m)).join('');
+  return `
+  <div class="${classes}">
+    <div class="p-head">
+      <span class="p-dot"></span>
+      <span class="p-name">${esc(p.name)}</span>
+      <span class="p-tags">${p.isHost ? '<span class="p-tag host">host</span>' : ''}${p.id === R.you ? '<span class="p-tag you">you</span>' : ''}</span>
+    </div>
+    <div class="p-score"><b>${p.score}</b><small>pts</small>${p.roundScore != null ? `<span class="p-delta">+${p.roundScore}</span>` : ''}</div>
+    <div class="cards">${cards}</div>
+    <div class="p-status">
+      ${p.flip7 ? '<span class="st flip7">Flip 7 · +15</span>' : ''}
+      ${p.second > 0 ? `<span class="st shield">🛡 second chance${p.second > 1 ? ' ×' + p.second : ''}</span>` : ''}
+      ${statusBadge(p)}
+    </div>
+  </div>`;
+}
+
+function consoleHTML(R, g) {
+  const me = R.players.find(p => p.id === R.you);
+  const nameOf = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
+  let last = '';
+  if (g.lastCard) {
+    const lcName = nameOf(g.lastCard.pid);
+    last = `<div class="last-draw"><span class="ld-cap">${esc(lcName)} drew</span><div class="ld-card">${cardHTML(g.lastCard.card, 'lg')}</div></div>`;
+  }
+  let action = '';
+  const a = g.awaiting;
+  if (g.phase === 'roundEnd' || g.phase === 'ended') {
+    action = '<div class="prompt">Round over — <b>scores are in.</b></div>';
+  } else if (a && a.type === 'hitstay') {
+    if (a.pid === R.you) {
+      const canStay = (me.cards.length + me.mods.length) > 0;
+      action = `
+        <div class="prompt"><b>Your turn.</b> Hit for another card or stay to bank ${me.score ? 'your points' : 'this round'}.</div>
+        <div class="action-buttons">
+          <button class="btn lime big" data-act="hit">Hit <small>draw</small></button>
+          <button class="btn gold big" data-act="stay" ${canStay ? '' : 'disabled title="You need a card in front of you to stay"'}>Stay <small>bank</small></button>
+        </div>`;
+    } else {
+      action = `<div class="waiting-turn"><span class="dots"><i></i><i></i><i></i></span> <span><b style="color:var(--ink)">${esc(nameOf(a.pid))}</b> is thinking — hit or stay…</span></div>`;
+    }
+  } else if (a && a.type === 'choose') {
+    if (a.pid === R.you) {
+      const label = a.action === 'freeze' ? '❄️ Freeze — pick who banks and leaves the round' : '⚡ Flip Three — pick who draws 3 cards';
+      action = `<div class="prompt"><b>${label}</b></div><div class="choose-zone">${a.eligible.map(pid => `<button class="btn violet small" data-act="choose" data-target="${esc(pid)}">${esc(nameOf(pid))}</button>`).join('')}</div>`;
+    } else {
+      action = `<div class="waiting-turn"><span class="dots"><i></i><i></i><i></i></span> <span><b style="color:var(--ink)">${esc(nameOf(a.pid))}</b> is choosing a target${a.action === 'freeze' ? ' to Freeze ❄️' : ' to Flip Three ⚡'}…</span></div>`;
+    }
+  } else {
+    action = '<div class="prompt">Dealing…</div>';
+  }
+  const feed = (R.log || []).slice(-7).map(l => `<li>${esc(l.text)}</li>`).join('');
+  return `
+  <div class="console">
+    <div class="console-main">
+      <div class="deck-wrap">
+        <div class="deck-pile ${g.deckCount ? '' : 'empty'}" title="deck"><i></i><i></i><i>${g.deckCount ? '✦' : '∅'}</i></div>
+        <div class="deck-meta"><b>${g.deckCount}</b>cards in deck</div>
+      </div>
+      ${last}
+      <div class="console-action">${action}</div>
+    </div>
+    <aside class="feed"><h4>Table talk</h4><ul>${feed}</ul></aside>
+  </div>`;
+}
+
+function renderRoom() {
+  const R = S.room; if (!R) return;
+  const v = $('#view-room');
+  let body = '';
+  if (R.status === 'waiting') body = waitingHTML(R);
+  else if (R.game) body = gameTopHTML(R, R.game) + `<div class="board">${R.players.map(p => playerColHTML(R, p, R.game)).join('')}</div>` + consoleHTML(R, R.game);
+  v.innerHTML = topHTML(R) + body;
+  renderModal();
+}
+
+function renderModal() {
+  const root = $('#modal-root');
+  if (S.rulesOpen) { root.innerHTML = rulesModalHTML(); return; }
+  const R = S.room;
+  if (S.view !== 'room' || !R || !R.game) { root.innerHTML = ''; return; }
+  const g = R.game;
+  // Choose-target prompt as a modal too (for mobile visibility, but inline buttons already shown)
+  if (g.awaiting && g.awaiting.type === 'choose' && g.awaiting.pid === R.you && g.phase === 'turn') {
+    const nameOf = (pid) => (R.players.find(p => p.id === pid) || {}).name || 'Player';
+    const a = g.awaiting;
+    root.innerHTML = `
+      <div class="overlay" data-act="noop">
+        <div class="modal">
+          <h3>${a.action === 'freeze' ? '❄️ Freeze someone' : '⚡ Flip Three someone'}</h3>
+          <p class="sub">${a.action === 'freeze' ? 'They bank their points and are out for the round.' : 'They must flip three cards right now.'} Pick an active player (you can pick yourself).</p>
+          <div class="choose-zone">
+            ${a.eligible.map(pid => `<button class="btn violet" data-act="choose" data-target="${esc(pid)}">${esc(nameOf(pid))}${pid === R.you ? ' (you)' : ''}</button>`).join('')}
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+  if (g.phase === 'roundEnd' || g.phase === 'ended') {
+    const sum = g.roundSummary; if (!sum) { root.innerHTML = ''; return; }
+    const ended = g.phase === 'ended';
+    const rows = sum.rows.map((r) => {
+      const leader = ended ? (r.pid === g.winnerId) : false;
+      return `<div class="score-row ${leader ? 'leader' : ''}">
+        <span class="s-name">${leader ? '🏆 ' : ''}${esc(r.name)}${r.pid === R.you ? ' <span class="p-tag you">you</span>' : ''}${r.flip7 ? ' <span class="st flip7">Flip 7 +15</span>' : ''}${r.status === 'busted' ? ' <span class="st bust">bust</span>' : ''}</span>
+        <span class="s-round">${r.roundScore > 0 ? '+' + r.roundScore : '0'}</span>
+        <span class="s-total">${r.total}</span>
+      </div>`;
+    }).join('');
+    const me = R.players.find(p => p.id === R.you) || {};
+    let banner = '';
+    if (ended) {
+      const w = sum.rows.find(r => r.pid === g.winnerId) || {};
+      banner = `<div class="summary-banner win">🏆 ${esc(w.name)} wins with ${w.total} points!</div>`;
+    } else if (sum.flip7Pid) {
+      const fw = sum.rows.find(r => r.pid === sum.flip7Pid) || {};
+      banner = `<div class="summary-banner">🎉 ${esc(fw.name)} flipped 7 — +15 bonus, round over for everyone!</div>`;
+    } else if (sum.tiebreak) {
+      banner = `<div class="summary-banner">⚖️ Tied at the top — another round decides it.</div>`;
+    }
+    let foot = '';
+    if (ended) {
+      foot = me.isHost
+        ? `<button class="btn gold" data-act="restart">Play again</button><span class="cd-note">You're the host — start a rematch when ready.</span>`
+        : `<span class="cd-note">Waiting for the host to start a rematch…</span><button class="btn ghost small" data-act="leave">Leave room</button>`;
+    } else {
+      foot = `<span class="cd-note">Next round starts in <b id="cd-next">…</b></span>`;
+    }
+    root.innerHTML = `
+      <div class="overlay">
+        <div class="modal wide">
+          <div class="eyebrow" style="margin-bottom:6px">${ended ? 'Game over' : 'Round ' + sum.round + ' complete'}</div>
+          <h3>${ended ? 'We have a winner' : 'Scores are in'}</h3>
+          <p class="sub">${ended ? 'Round score added to the totals — final table below.' : 'Round points added to running totals.'}</p>
+          ${banner}
+          <div class="score-head"><span>Player</span><span>Round</span><span>Total</span></div>
+          <div class="score-table">${rows}</div>
+          <div class="modal-foot">${foot}</div>
+        </div>
+      </div>`;
+    return;
+  }
+  root.innerHTML = '';
+}
+
+function rulesModalHTML() {
+  return `
+  <div class="overlay" data-act="noop">
+    <div class="modal wide rules">
+      <button class="modal-close" data-act="close-rules" aria-label="Close">✕</button>
+      <div class="eyebrow" style="margin-bottom:6px">Flip 7 · how to play</div>
+      <h3>Press your luck</h3>
+      <p class="sub">First to <b>200 points</b> at the end of a round wins. 3–8 players (works with 2 too), ~5 minutes.</p>
+      <h4>The goal</h4>
+      <p>Collect Number cards without repeating a number. Sum of your numbers = points. Draw a duplicate → <b>bust</b>, you score 0 that round.</p>
+      <h4>Your turn</h4>
+      <ul>
+        <li><b>Hit</b> — draw one card. If it's a duplicate you bust (unless a Second Chance saves you).</li>
+        <li><b>Stay</b> — bank your points and sit out the rest of the round (needs at least one card in front of you).</li>
+        <li>Play passes clockwise, one card per hit. Action cards resolve immediately.</li>
+      </ul>
+      <h4>Deck · 94 cards</h4>
+      <div class="pill-list">
+        <span>0 ×1 · 1 ×1 · 2 ×2 · … · 12 ×12 (79 numbers)</span>
+        <span>+2 +4 +6 +8 +10 (×1 each)</span>
+        <span>×2 (×1)</span>
+        <span>❄ Freeze ×3</span>
+        <span>⚡ Flip Three ×3</span>
+        <span>🛡 Second Chance ×3</span>
+      </div>
+      <h4>Action cards — play on any active player (yourself included)</h4>
+      <ul>
+        <li><b>❄ Freeze</b> — that player banks their points and is out of the round.</li>
+        <li><b>⚡ Flip Three</b> — that player must flip 3 cards right now, one at a time; stop early if they bust or Flip 7.</li>
+        <li><b>🛡 Second Chance</b> — keep it. It cancels one duplicate bust (discard it and the duplicate). A second one is discarded.</li>
+      </ul>
+      <h4>Scoring at round end</h4>
+      <ul>
+        <li>Busted → 0. Everyone else adds up their Number cards.</li>
+        <li>If you hold <b>×2</b>, double your Number cards first.</li>
+        <li>Then add any <b>+2…+10</b> bonus cards.</li>
+        <li><b>Flip 7:</b> 7 unique Number cards → +15 bonus and the round ends immediately for everyone.</li>
+      </ul>
+      <div class="modal-foot" style="margin-top:16px"><span class="cd-note">Modifiers &amp; action cards never count toward the 7 numbers.</span><button class="btn gold small" data-act="close-rules">Got it</button></div>
+    </div>
+  </div>`;
+}
+
+/* ------------------------------- clock / ticker ------------------------------ */
+setInterval(() => {
+  const g = S.room && S.room.game;
+  if (g && g.nextRoundAt) {
+    const el = document.getElementById('cd-next');
+    if (el) el.textContent = Math.max(0, Math.ceil((g.nextRoundAt - Date.now()) / 1000)) + 's';
+  }
+  if (S.room && S.room.autoStartAt) {
+    const el = document.getElementById('cd-auto');
+    if (el) el.textContent = Math.max(0, Math.ceil((S.room.autoStartAt - Date.now()) / 1000)) + 's';
+  }
+}, 300);
+
+/* --------------------------------- actions --------------------------------- */
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'name-input') {
+    S.name = e.target.value.replace(/[<>"'`\\]/g, '').slice(0, 16);
+    localStorage.setItem('sg_name', S.name);
+  }
+});
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const act = el.dataset.act;
+  if (act === 'noop') return;
+  if (act === 'home') { if (S.room) doLeave(); else showLobby(); return; }
+  if (act === 'quick' || act === 'play-flip7') { if (ensureName()) send({ t: 'quick', name: S.name }); return; }
+  if (act === 'create') {
+    if (!ensureName()) return;
+    send({ t: 'create', name: S.name, roomName: ($('#room-name-input') || {}).value || '' });
+    return;
+  }
+  if (act === 'join') {
+    if (!ensureName()) return;
+    const code = (el.dataset.room || ($('#join-code') || {}).value || '').toUpperCase().trim();
+    if (code.length !== 4) { toast('Enter a 4-letter room code'); return; }
+    send({ t: 'join', roomId: code, name: S.name });
+    return;
+  }
+  if (act === 'rules') { S.rulesOpen = true; renderModal(); return; }
+  if (act === 'close-rules') { S.rulesOpen = false; renderModal(); return; }
+  if (act === 'copy-link') {
+    const link = el.dataset.link || location.href;
+    (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(() => toast('Invite link copied')).catch(() => { window.prompt('Copy this link:', link); });
+    return;
+  }
+  if (act === 'leave') { doLeave(); return; }
+  if (act === 'ready') {
+    const me = S.room && S.room.players.find(p => p.id === S.room.you);
+    if (me) send({ t: 'ready', ready: !me.ready });
+    return;
+  }
+  if (act === 'start') { send({ t: 'start' }); return; }
+  if (act === 'restart') { send({ t: 'restart' }); return; }
+  if (act === 'hit') { send({ t: 'hit' }); return; }
+  if (act === 'stay') { send({ t: 'stay' }); return; }
+  if (act === 'choose') { const target = el.dataset.target; if (target) send({ t: 'choose', target }); return; }
+});
+
+function doLeave() {
+  const R = S.room;
+  if (R && R.status === 'playing' && R.game && R.game.phase !== 'ended') {
+    if (!window.confirm('Leave the game? Your seat stays as away until you come back — you can refresh to rejoin.')) return;
+  }
+  send({ t: 'leave' });
+  setSession(null);
+  S.rulesOpen = false;
+  showLobby();
+}
+
+/* ---------------------------------- boot ----------------------------------- */
+renderLobby();
+connect();

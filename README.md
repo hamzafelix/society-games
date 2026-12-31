@@ -1,0 +1,39 @@
+# Society Games
+
+Party games for the crew — **no sign-up**. Pick a name, join a room with a 4-letter code (or hit **Quick Play**) and play live in the browser.
+
+## Live game: Flip 7
+
+Press-your-luck card game for 2–8 players, first to **200 points** wins.
+
+- 94-card deck: numbers 0–12 (79 cards), +2/+4/+6/+8/+10 and ×2 modifiers (6), Freeze / Flip Three / Second Chance actions (9)
+- Each round the dealer deals one card to everyone (actions resolve immediately), then turns go clockwise: **Hit** (one card) or **Stay** (bank your points)
+- Duplicate number = bust (unless a Second Chance saves you); 7 unique numbers = Flip 7, +15 bonus, round ends for everyone
+- Scoring: numbers (×2 doubles them) + flat bonus cards + 15 for a Flip 7; highest total at/above 200 wins the game
+
+## Features
+
+- **Lobby** — live list of open rooms, create a room (optional name), join by code, or **Quick Play** auto-match
+- **Rooms** — share a 4-letter code or invite link; host starts when 2+ players are in; ready toggles; instant rematch after a game
+- **Live table** — real-time board over WebSocket: every player's cards, running totals, deck count, drawn card, event feed
+- **Refresh-safe** — seats are kept through a browser refresh (20s reconnect grace); no account needed
+- **Built for more games** — the room/lobby layer is game-agnostic; Flip 7 lives behind one module, more games slot in next
+
+## Run locally
+
+```bash
+npm install
+npm start            # http://localhost:3000
+```
+
+Env: `PORT` (default 3000), `ROUND_DELAY_MS` (default 8000, pause between rounds).
+
+## Tests
+
+```bash
+npm test             # protocol-level simulation: 3 auto-players, 8 full games to 200, deck checks
+```
+
+## Deploy
+
+`Dockerfile` included (node:22-alpine, port 3000, `/healthz`). Deployed on Coolify behind Traefik.
