@@ -715,7 +715,10 @@ function renderModal() {
           ? `<button class="btn gold" data-act="restart">Start rematch</button><span class="cd-note">Everyone in the room is carried into the rematch.</span>`
           : `<span class="cd-note">Waiting for the host to start a rematch…</span><button class="btn ghost small" data-act="leave">Leave room</button>`;
       } else {
-        foot = `<span class="cd-note">Next round starts in <b id="cd-next">…</b></span>`;
+        foot = `<span class="cd-note">Next round starts in <b id="cd-next">…</b></span>`
+          + (me.isHost
+            ? `<button class="btn gold small skip-btn" data-act="skip">Skip the wait <span aria-hidden="true">→</span></button>`
+            : `<span class="cd-note">Host can skip the wait</span>`);
       }
       html = `
       <div class="overlay">
@@ -842,6 +845,7 @@ document.addEventListener('click', (e) => {
   }
   if (act === 'start') { send({ t: 'start' }); return; }
   if (act === 'restart') { send({ t: 'restart' }); return; }
+  if (act === 'skip') { send({ t: 'skip' }); return; }
   if (act === 'hit') { send({ t: 'hit' }); return; }
   if (act === 'stay') { send({ t: 'stay' }); return; }
   if (act === 'choose') { const target = el.dataset.target; if (target) send({ t: 'choose', target }); return; }

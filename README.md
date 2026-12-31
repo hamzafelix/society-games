@@ -15,6 +15,7 @@ Press-your-luck card game for 2–8 players, first to **200 points** wins.
 
 - **Lobby** — live list of open rooms, create a room (optional name), join by code, or **Quick Play** auto-match
 - **Rooms** — share a 4-letter code or invite link; host starts when 2+ players are in; ready toggles; instant rematch after a game
+- **Skip the wait** — the between-round countdown stays visible for everyone, but the host gets a "Skip the wait →" button on the round-summary modal to jump straight into the next round
 - **Bot players** — the host can add server-driven bots in the waiting room (and remove them) to fill seats; they hit, stay and pick action targets on their own
 - **Optional names** — leave the name blank and you get a fun guest name (e.g. "Fuzzy Koala"); nothing blocks you from playing
 - **Live table** — real-time board over WebSocket: every player's cards, running totals, deck count, drawn card, event feed

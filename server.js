@@ -546,6 +546,18 @@ function onMessage(conn, m) {
     if (room.status !== 'ended') return;
     newGame(room); sync(room); return;
   }
+  if (m.t === 'skip') {
+    if (conn.pid !== room.hostId) { err(conn, 'Only the host can skip the countdown.'); return; }
+    const g = room.game;
+    if (room.status !== 'playing' || !g || g.phase !== 'roundEnd' || !g.nextRoundAt) return;
+    clearTimeout(g.timer);
+    g.timer = null;
+    g.nextRoundAt = null;
+    log(room, `⏭ ${room.players[conn.pid].name} skipped the countdown`);
+    startNextRound(room);
+    sync(room);
+    return;
+  }
   if (m.t === 'kick') {
     if (conn.pid !== room.hostId) return;
     const target = room.players[m.pid];
